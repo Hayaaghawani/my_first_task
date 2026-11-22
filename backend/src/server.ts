@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { createApp } from "./app";
-import { ListingCache } from "./cache/listing-cache";
+import { MemcachedCache } from "./cache/memcached-cache";
 import { loadConfig } from "./config/env";
 import { ListingController } from "./controllers/listing.controller";
 import { ListingsController } from "./controllers/listings.controller";
@@ -12,7 +12,7 @@ import { SolrService } from "./services/solr/solr.service";
 
 const config = loadConfig();
 const database = createDatabase(config.db);
-const cache = new ListingCache(config.memcached);
+const cache = new MemcachedCache(config.memcached);
 const solrQueryBuilder = new SolrQueryBuilder(config.solrUrl);
 const solrService = new SolrService({
   queryBuilder: solrQueryBuilder,

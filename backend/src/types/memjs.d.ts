@@ -10,6 +10,16 @@ declare module "memjs" {
       options: { expires: number },
       callback: (error: Error | null) => void,
     ): void;
+    add(
+      key: string,
+      value: string,
+      options: { expires: number },
+      callback: (error: Error | null, added: boolean | null) => void,
+    ): void;
+    delete(
+      key: string,
+      callback: (error: Error | null, deleted: boolean | null) => void,
+    ): void;
   };
 
   const memjs: {

@@ -1,7 +1,7 @@
 import memjs = require("memjs");
 import type { AppConfig } from "../config/env";
 
-export class ListingCache {
+export class MemcachedCache {
   private readonly client: ReturnType<typeof memjs.Client.create>;
 
   constructor(config: AppConfig["memcached"]) {
@@ -37,6 +37,35 @@ export class ListingCache {
           return;
         }
         resolve();
+      });
+    });
+  }
+
+  add<TValue>(input: { key: string; value: TValue; ttlSeconds: number }): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      this.client.add(
+        input.key,
+        JSON.stringify(input.value),
+        { expires: input.ttlSeconds },
+        (error, added) => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          resolve(added === true);
+        },
+      );
+    });
+  }
+
+  delete(key: string): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      this.client.delete(key, (error, deleted) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve(deleted === true);
       });
     });
   }

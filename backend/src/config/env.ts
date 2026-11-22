@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { resolve } from "node:path";
 
 const positiveIntegerMessage = (name: string): string => `${name} must be a positive integer`;
 
@@ -69,6 +70,7 @@ export type AppConfig = {
   solrUrl: string;
   solrTimeoutMs: number;
   rabbitMqUrl: string;
+  exportsDirectory: string;
   db: {
     host: string;
     port: number;
@@ -89,6 +91,7 @@ function toAppConfig(env: z.infer<typeof envSchema>): AppConfig {
     solrUrl: env.SOLR_URL,
     solrTimeoutMs: env.SOLR_TIMEOUT_MS,
     rabbitMqUrl: env.RABBITMQ_URL,
+    exportsDirectory: resolve(__dirname, "../../data/exports"),
     db: {
       host: env.DB_HOST,
       port: env.DB_PORT,
