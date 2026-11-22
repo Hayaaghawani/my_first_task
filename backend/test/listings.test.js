@@ -8,12 +8,17 @@ const { errorHandler } = require('../dist/middleware/error-handler');
 const { notFoundHandler } = require('../dist/middleware/not-found');
 const { validateQuery } = require('../dist/middleware/validate-query');
 const { listingsQuerySchema } = require('../dist/schemas/listings.schema');
+const { exportRequestSchema } = require('../dist/schemas/exports.schema');
+const { normalizeListingFilters } = require('../dist/schemas/listing-filters.schema');
+const { createExportFilterKey } = require('../dist/exports/export-filter-key');
+const { ExportStore } = require('../dist/exports/export-store');
 const { ListingsService, getPagingMeta } = require('../dist/services/listings.service');
 const { SolrQueryBuilder } = require('../dist/services/solr/solr-query.builder');
 const { SolrService } = require('../dist/services/solr/solr.service');
 
 const validEnvironment = {
   SOLR_URL: 'http://solr.test/solr',
+  RABBITMQ_URL: 'amqp://localhost:5672',
   DB_HOST: 'localhost',
   DB_USER: 'test-user',
   DB_NAME: 'test-db',
@@ -92,6 +97,74 @@ test('validates query fields, applies defaults, and rejects unsafe years', () =>
     assert.equal(result.success, false);
     if (!result.success) assert.equal(result.error.issues[0].path[0], expectedField);
   }
+});
+
+test('export filters reuse listing validation and produce a stable duplicate key', () => {
+  const input = exportRequestSchema.parse({
+    country: 'jo',
+    category: 'CarsForSale',
+    title: ' Toyota ',
+    year_from: '2018',
+    has_images: 'true',
+  });
+  const filters = normalizeListingFilters(input);
+
+  assert.equal(filters.title, 'Toyota');
+  assert.equal(filters.hasImages, true);
+  assert.equal(filters.yearFrom, 2018);
+  assert.equal('page' in filters, false);
+  const equivalentInput = exportRequestSchema.parse({
+    category: 'CarsForSale',
+    country: 'JO',
+    year_from: '2018',
+    has_images: '1',
+    title: 'Toyota',
+  });
+  assert.equal(createExportFilterKey(input), createExportFilterKey(equivalentInput));
+  assert.equal(exportRequestSchema.safeParse({
+    country: 'jo',
+    category: 'CarsForSale',
+    year_from: '9999999999',
+  }).success, false);
+});
+
+test('export status storage uses a namespaced cache and reserves duplicate keys once', async () => {
+  const { randomUUID } = require('node:crypto');
+  const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
+  const values = new Map();
+  const cache = {
+    async get(key) {
+      const value = values.get(key);
+      return value === undefined ? null : JSON.parse(JSON.stringify(value));
+    },
+    async set({ key, value }) {
+      values.set(key, JSON.parse(JSON.stringify(value)));
+    },
+    async add({ key, value }) {
+      if (values.has(key)) return false;
+      values.set(key, JSON.parse(JSON.stringify(value)));
+      return true;
+    },
+    async delete(key) {
+      return values.delete(key);
+    },
+  };
+  const store = new ExportStore(cache);
+  const filterKey = createExportFilterKey(filters);
+  const waitingRecords = [randomUUID(), randomUUID()].map((id) => ({
+    id,
+    status: 'waiting',
+    filterKey,
+    createdAt: new Date().toISOString(),
+    attempts: 0,
+  }));
+
+  const outcomes = await Promise.all(waitingRecords.map((record) => store.createWaiting(record)));
+  assert.equal(outcomes.filter(Boolean).length, 1);
+  const accepted = waitingRecords[outcomes.indexOf(true)];
+  assert.deepEqual(await store.get(accepted.id), accepted);
+  assert.deepEqual(await store.findInProgressByFilterKey(filterKey), accepted);
+  assert.equal(values.has(`exports:filter:${filterKey}`), true);
 });
 
 test('validation middleware turns invalid query values into a field-specific AppError', async () => {
