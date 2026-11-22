@@ -1,7 +1,7 @@
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import type { ListingId } from "../schemas/listing-id.schema";
 import { CUSTOM_PARAMS, BASIC_LISTING } from "../queries/listing";
-import { ListingCache } from "../cache/listing-cache";
+import { MemcachedCache } from "../cache/memcached-cache";
 import { AppError, ErrorCode } from "../errors/app-error";
 
 const LISTING_CACHE_TTL_SECONDS = 3600;
@@ -91,9 +91,9 @@ function toListing(
 
 export class ListingService {
   private readonly database: Pool;
-  private readonly cache: ListingCache;
+  private readonly cache: MemcachedCache;
 
-  constructor(dependencies: { database: Pool; cache: ListingCache }) {
+  constructor(dependencies: { database: Pool; cache: MemcachedCache }) {
     this.database = dependencies.database;
     this.cache = dependencies.cache;
   }
