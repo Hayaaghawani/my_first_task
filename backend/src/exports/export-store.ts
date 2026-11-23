@@ -1,0 +1,99 @@
+import { MemcachedCache } from "../cache/memcached-cache.js";
+import {
+  exportIdSchema,
+  exportStatusRecordSchema,
+  type ExportStatusRecord,
+} from "../schemas/exports.schema.js";
+
+const EXPORT_STATUS_PREFIX = "exports:status:";
+const EXPORT_FILTER_PREFIX = "exports:filter:";
+const NO_EXPIRATION = 0;
+
+export class ExportStore {
+  constructor(private readonly cache: MemcachedCache) {}
+
+  async createWaiting(
+    record: Extract<ExportStatusRecord, { status: "waiting" }>,
+  ): Promise<boolean> {
+    const validRecord = exportStatusRecordSchema.parse(record);
+    const statusKey = this.statusKey(validRecord.id);
+
+    await this.cache.set({
+      key: statusKey,
+      value: validRecord,
+      ttlSeconds: NO_EXPIRATION,
+    });
+
+    try {
+      const reserved = await this.cache.add({
+        key: this.filterKey(validRecord.filterKey),
+        value: validRecord.id,
+        ttlSeconds: NO_EXPIRATION,
+      });
+      if (reserved) return true;
+
+      await this.cache.delete(statusKey);
+      return false;
+    } catch (error) {
+      await this.cache.delete(statusKey).catch(() => false);
+      throw error;
+    }
+  }
+
+  async save(record: ExportStatusRecord): Promise<void> {
+    const validRecord = exportStatusRecordSchema.parse(record);
+    await this.cache.set({
+      key: this.statusKey(validRecord.id),
+      value: validRecord,
+      ttlSeconds: NO_EXPIRATION,
+    });
+
+    if (validRecord.status === "waiting" || validRecord.status === "active") {
+      await this.cache.add({
+        key: this.filterKey(validRecord.filterKey),
+        value: validRecord.id,
+        ttlSeconds: NO_EXPIRATION,
+      });
+    }
+  }
+
+  async get(id: string): Promise<ExportStatusRecord | null> {
+    const parsedId = exportIdSchema.safeParse(id);
+    if (!parsedId.success) return null;
+
+    const value = await this.cache.get<unknown>(this.statusKey(parsedId.data));
+    if (value === null) return null;
+
+    const result = exportStatusRecordSchema.safeParse(value);
+    if (!result.success) {
+      throw new Error(`Cached export status has an invalid shape for id ${parsedId.data}`, {
+        cause: result.error,
+      });
+    }
+    return result.data;
+  }
+
+  async findInProgressByFilterKey(filterKey: string): Promise<ExportStatusRecord | null> {
+    const id = await this.cache.get<unknown>(this.filterKey(filterKey));
+    if (typeof id !== "string" || !exportIdSchema.safeParse(id).success) return null;
+
+    const record = await this.get(id);
+    if (record?.filterKey === filterKey
+      && (record.status === "waiting" || record.status === "active")) {
+      return record;
+    }
+    return null;
+  }
+
+  clearDuplicateLookup(filterKey: string): Promise<boolean> {
+    return this.cache.delete(this.filterKey(filterKey));
+  }
+
+  private statusKey(id: string): string {
+    return `${EXPORT_STATUS_PREFIX}${id}`;
+  }
+
+  private filterKey(filterKey: string): string {
+    return `${EXPORT_FILTER_PREFIX}${filterKey}`;
+  }
+}
