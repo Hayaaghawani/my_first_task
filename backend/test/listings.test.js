@@ -3,15 +3,18 @@ const test = require('node:test');
 const { loadConfig } = require('../dist/config/env');
 const { ListingController } = require('../dist/controllers/listing.controller');
 const { ListingsController } = require('../dist/controllers/listings.controller');
+const { ExportsController } = require('../dist/controllers/exports.controller');
 const { AppError, ErrorCode } = require('../dist/errors/app-error');
 const { errorHandler } = require('../dist/middleware/error-handler');
 const { notFoundHandler } = require('../dist/middleware/not-found');
 const { validateQuery } = require('../dist/middleware/validate-query');
+const { validateBody } = require('../dist/middleware/validate-body');
 const { listingsQuerySchema } = require('../dist/schemas/listings.schema');
 const { exportRequestSchema } = require('../dist/schemas/exports.schema');
 const { normalizeListingFilters } = require('../dist/schemas/listing-filters.schema');
 const { createExportFilterKey } = require('../dist/exports/export-filter-key');
 const { ExportStore } = require('../dist/exports/export-store');
+const { ExportService } = require('../dist/services/export.service');
 const { ListingsService, getPagingMeta } = require('../dist/services/listings.service');
 const { SolrQueryBuilder } = require('../dist/services/solr/solr-query.builder');
 const { SolrService } = require('../dist/services/solr/solr.service');
@@ -128,6 +131,77 @@ test('export filters reuse listing validation and produce a stable duplicate key
   }).success, false);
 });
 
+test('export creation waits for publisher confirm before returning the accepted export', async () => {
+  const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
+  const savedRecords = new Map();
+  let publishCall;
+  let confirmRequested = false;
+  let confirmPublished;
+  const confirmPromise = new Promise((resolve) => { confirmPublished = resolve; });
+  const store = {
+    findInProgressByFilterKey: async () => null,
+    clearDuplicateLookup: async () => true,
+    createWaiting: async (record) => {
+      savedRecords.set(record.id, record);
+      return true;
+    },
+    save: async (record) => { savedRecords.set(record.id, record); },
+  };
+  const publisher = {
+    publish: (...args) => { publishCall = args; return true; },
+    waitForConfirms: async () => {
+      confirmRequested = true;
+      await confirmPromise;
+    },
+  };
+  const service = new ExportService({ store, publisher });
+  const creation = service.create({ filters });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(confirmRequested, true);
+  assert.equal(publishCall[0], 'exports');
+  assert.equal(publishCall[1], 'run');
+  const message = JSON.parse(publishCall[2].toString('utf8'));
+  assert.equal(message.id, [...savedRecords.keys()][0]);
+  assert.deepEqual(message.filters, filters);
+
+  let returned = false;
+  creation.then(() => { returned = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(returned, false);
+
+  confirmPublished();
+  const result = await creation;
+  assert.deepEqual(result, { id: message.id });
+});
+
+test('duplicate export filters return the waiting export id without publishing again', async () => {
+  const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
+  const existing = {
+    id: '5222bf90-4e7f-48ec-bd3f-a69d15990cd8',
+    filterKey: createExportFilterKey(filters),
+    createdAt: new Date().toISOString(),
+    status: 'waiting',
+    attempts: 0,
+  };
+  let publishes = 0;
+  const service = new ExportService({
+    store: {
+      findInProgressByFilterKey: async () => existing,
+      clearDuplicateLookup: async () => true,
+      createWaiting: async () => { throw new Error('should not create'); },
+      save: async () => { throw new Error('should not save'); },
+    },
+    publisher: {
+      publish: () => { publishes += 1; return true; },
+      waitForConfirms: async () => {},
+    },
+  });
+
+  assert.deepEqual(await service.create({ filters }), { id: existing.id });
+  assert.equal(publishes, 0);
+});
+
 test('export status storage uses a namespaced cache and reserves duplicate keys once', async () => {
   const { randomUUID } = require('node:crypto');
   const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
@@ -184,6 +258,46 @@ test('validation middleware turns invalid query values into a field-specific App
   assert.equal(validationError.code, ErrorCode.INVALID_INPUT);
   assert.equal(validationError.field, 'year_from');
   assert.match(validationError.publicMessage, /2100/);
+});
+
+test('export body validation stores the parsed filters and identifies invalid fields', async () => {
+  const validRequest = { body: { country: 'JO', category: 'CarsForSale', year_from: '2020' } };
+  const validResponse = createResponse();
+  await new Promise((resolve, reject) => {
+    validateBody(exportRequestSchema)(validRequest, validResponse, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+  assert.equal(validResponse.locals.validatedBody.country, 'jo');
+  assert.equal(validResponse.locals.validatedBody.year_from, '2020');
+
+  const invalidRequest = { body: { country: 'jo', category: 'CarsForSale', year_from: '9999999999' } };
+  const invalidResponse = createResponse();
+  let validationError;
+  await new Promise((resolve) => {
+    validateBody(exportRequestSchema)(invalidRequest, invalidResponse, (error) => {
+      validationError = error;
+      resolve();
+    });
+  });
+  assert.ok(validationError instanceof AppError);
+  assert.equal(validationError.status, 400);
+  assert.equal(validationError.field, 'year_from');
+});
+
+test('export controller returns 202 and builds the status URL from its mounted path', async () => {
+  const controller = new ExportsController({ create: async () => ({ id: 'export-123' }) });
+  const response = createResponse();
+  response.locals.validatedBody = { country: 'jo', category: 'CarsForSale' };
+
+  await controller.create({ baseUrl: '/exports' }, response, (error) => { throw error; });
+
+  assert.equal(response.statusCode, 202);
+  assert.deepEqual(response.body, {
+    id: 'export-123',
+    status_url: '/exports/export-123',
+  });
 });
 
 test('builds Solr listing and localized city URLs using city-specific fields only', () => {
@@ -334,6 +448,17 @@ test('central error middleware returns safe codes and unknown routes use 404', a
   });
   assert.equal(notFoundError.status, 404);
   assert.equal(handleError(notFoundError, '/missing').statusCode, 404);
+
+  const malformedJson = new SyntaxError('Unexpected token');
+  malformedJson.type = 'entity.parse.failed';
+  const malformedResponse = handleError(malformedJson, '/exports');
+  assert.equal(malformedResponse.statusCode, 400);
+  assert.deepEqual(malformedResponse.body, {
+    error: {
+      code: ErrorCode.INVALID_INPUT,
+      message: 'The request body must contain valid JSON.',
+    },
+  });
 
   const listingController = new ListingController({ getById: async () => null });
   const listingResponse = createResponse();

@@ -12,12 +12,26 @@ function toAppError(error: unknown): AppError {
     return error;
   }
 
+  if (isMalformedJson(error)) {
+    return new AppError({
+      status: 400,
+      code: ErrorCode.INVALID_INPUT,
+      publicMessage: "The request body must contain valid JSON.",
+      cause: error,
+    });
+  }
+
   return new AppError({
     status: 500,
     code: ErrorCode.INTERNAL,
     publicMessage: "Something went wrong",
     cause: error,
   });
+}
+
+function isMalformedJson(error: unknown): error is { type: "entity.parse.failed" } {
+  return typeof error === "object" && error !== null
+    && "type" in error && error.type === "entity.parse.failed";
 }
 
 function errorBody(error: AppError): ErrorBody {

@@ -42,7 +42,7 @@ export const exportStatusRecordSchema = z.discriminatedUnion("status", [
   z.object({
     ...exportStatusFields,
     status: z.literal("failed"),
-    attempts: z.number().int().min(1).max(3),
+    attempts: z.number().int().min(0).max(3),
     lastError: z.string().min(1),
   }),
 ]);
