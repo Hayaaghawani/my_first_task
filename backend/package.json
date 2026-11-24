@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/server.js",
+    "worker": "npm run build && node dist/worker.js",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node test/listings.test.js"
   },

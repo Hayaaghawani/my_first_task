@@ -90,6 +90,7 @@ export const listingFiltersInputSchema = z
   });
 
 export type ListingFiltersInput = z.output<typeof listingFiltersInputSchema>;
+export type NormalizedListingFilters = ReturnType<typeof normalizeListingFilters>;
 
 export function normalizeListingFilters(filters: ListingFiltersInput) {
   return {

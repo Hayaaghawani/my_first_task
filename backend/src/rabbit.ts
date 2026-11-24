@@ -1,9 +1,9 @@
 import amqp from "amqplib";
 import type { ChannelModel, ConfirmChannel } from "amqplib";
 
-const EXPORTS_EXCHANGE = "exports";
-const RUN_QUEUE = "exports.run";
-const FAILED_QUEUE = "exports.failed";
+export const EXPORTS_EXCHANGE = "exports";
+export const EXPORTS_RUN_QUEUE = "exports.run";
+export const EXPORTS_FAILED_QUEUE = "exports.failed";
 
 type RabbitConnection = {
   connection: ChannelModel;
@@ -28,7 +28,7 @@ export async function connectRabbit(rabbitMqUrl: string): Promise<RabbitConnecti
 async function declareExportTopology(channel: ConfirmChannel): Promise<void> {
   await channel.assertExchange(EXPORTS_EXCHANGE, "direct", { durable: true });
 
-  await channel.assertQueue(RUN_QUEUE, {
+  await channel.assertQueue(EXPORTS_RUN_QUEUE, {
     durable: true,
     arguments: {
       "x-queue-type": "quorum",
@@ -42,11 +42,11 @@ async function declareExportTopology(channel: ConfirmChannel): Promise<void> {
     },
   });
 
-  await channel.assertQueue(FAILED_QUEUE, {
+  await channel.assertQueue(EXPORTS_FAILED_QUEUE, {
     durable: true,
     arguments: { "x-queue-type": "quorum" },
   });
 
-  await channel.bindQueue(RUN_QUEUE, EXPORTS_EXCHANGE, "run");
-  await channel.bindQueue(FAILED_QUEUE, EXPORTS_EXCHANGE, "failed");
+  await channel.bindQueue(EXPORTS_RUN_QUEUE, EXPORTS_EXCHANGE, "run");
+  await channel.bindQueue(EXPORTS_FAILED_QUEUE, EXPORTS_EXCHANGE, "failed");
 }

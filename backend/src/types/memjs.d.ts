@@ -20,6 +20,7 @@ declare module "memjs" {
       key: string,
       callback: (error: Error | null, deleted: boolean | null) => void,
     ): void;
+    close(): void;
   };
 
   const memjs: {

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { mkdtemp, readFile, readdir, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { loadConfig } = require('../dist/config/env');
@@ -14,10 +14,16 @@ const { validateQuery } = require('../dist/middleware/validate-query');
 const { validateBody } = require('../dist/middleware/validate-body');
 const { validateParams } = require('../dist/middleware/validate-params');
 const { listingsQuerySchema } = require('../dist/schemas/listings.schema');
-const { exportIdSchema, exportRequestSchema } = require('../dist/schemas/exports.schema');
+const { exportIdSchema, exportMessageSchema, exportRequestSchema } = require('../dist/schemas/exports.schema');
 const { normalizeListingFilters } = require('../dist/schemas/listing-filters.schema');
 const { createExportFilterKey } = require('../dist/exports/export-filter-key');
 const { ExportStore } = require('../dist/exports/export-store');
+const { CsvFileWriter, mapListingToCsvRow } = require('../dist/exports/csv-file-writer');
+const { CsvExportService, ExportRowLimitError } = require('../dist/services/csv-export.service');
+const { ExportJobProcessor } = require('../dist/services/export-job-processor');
+const { ExportsRunConsumer } = require('../dist/consumers/exports-run.consumer');
+const { ExportsFailedConsumer } = require('../dist/consumers/exports-failed.consumer');
+const { ExportWorkerRuntime } = require('../dist/worker-runtime');
 const { ExportService } = require('../dist/services/export.service');
 const { ListingsService, getPagingMeta } = require('../dist/services/listings.service');
 const { SolrQueryBuilder } = require('../dist/services/solr/solr-query.builder');
@@ -52,6 +58,23 @@ function createResponse() {
       this.body = body;
       return this;
     },
+  };
+}
+
+function createBrokerMessage(payload, headers = {}) {
+  return {
+    content: Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload)),
+    fields: { redelivered: false },
+    properties: { headers },
+  };
+}
+
+function createSettlementChannel() {
+  return {
+    acknowledgements: [],
+    rejections: [],
+    ack(message) { this.acknowledgements.push(message); },
+    reject(message, requeue) { this.rejections.push({ message, requeue }); },
   };
 }
 
@@ -143,7 +166,7 @@ test('export creation waits for publisher confirm before returning the accepted 
   let confirmPublished;
   const confirmPromise = new Promise((resolve) => { confirmPublished = resolve; });
   const store = {
-    findInProgressByFilterKey: async () => null,
+    findExportByFilterKey: async () => null,
     clearDuplicateLookup: async () => true,
     createWaiting: async (record) => {
       savedRecords.set(record.id, record);
@@ -191,7 +214,36 @@ test('duplicate export filters return the waiting export id without publishing a
   let publishes = 0;
   const service = new ExportService({
     store: {
-      findInProgressByFilterKey: async () => existing,
+      findExportByFilterKey: async () => existing,
+      clearDuplicateLookup: async () => true,
+      createWaiting: async () => { throw new Error('should not create'); },
+      save: async () => { throw new Error('should not save'); },
+    },
+    publisher: {
+      publish: () => { publishes += 1; return true; },
+      waitForConfirms: async () => {},
+    },
+    exportsDirectory: '/tmp/exports',
+  });
+
+  assert.deepEqual(await service.create({ filters }), { id: existing.id });
+  assert.equal(publishes, 0);
+});
+
+test('completed export filters return the completed id without publishing again', async () => {
+  const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
+  const existing = {
+    id: '5222bf90-4e7f-48ec-bd3f-a69d15990cd8',
+    filterKey: createExportFilterKey(filters),
+    createdAt: new Date().toISOString(),
+    status: 'completed',
+    attempts: 1,
+    rowCount: 720,
+  };
+  let publishes = 0;
+  const service = new ExportService({
+    store: {
+      findExportByFilterKey: async () => existing,
       clearDuplicateLookup: async () => true,
       createWaiting: async () => { throw new Error('should not create'); },
       save: async () => { throw new Error('should not save'); },
@@ -242,8 +294,17 @@ test('export status storage uses a namespaced cache and reserves duplicate keys 
   assert.equal(outcomes.filter(Boolean).length, 1);
   const accepted = waitingRecords[outcomes.indexOf(true)];
   assert.deepEqual(await store.get(accepted.id), accepted);
-  assert.deepEqual(await store.findInProgressByFilterKey(filterKey), accepted);
+  assert.deepEqual(await store.findExportByFilterKey(filterKey), accepted);
   assert.equal(values.has(`exports:filter:${filterKey}`), true);
+
+  const completed = { ...accepted, status: 'completed', attempts: 1, rowCount: 10 };
+  await store.save(completed);
+  assert.deepEqual(await store.findExportByFilterKey(filterKey), completed);
+
+  const failed = { ...completed, status: 'failed', attempts: 3, lastError: 'Solr is unavailable.' };
+  await store.save(failed);
+  assert.equal(await store.findExportByFilterKey(filterKey), null);
+  assert.equal(values.has(`exports:filter:${filterKey}`), false);
 });
 
 test('validation middleware turns invalid query values into a field-specific AppError', async () => {
@@ -405,6 +466,477 @@ test('file endpoint allows only completed exports and sends the CSV as an attach
   }
 });
 
+test('export Solr URL reuses listing filters and uses a stable cursor sort', () => {
+  const builder = new SolrQueryBuilder('http://solr.test/solr');
+  const input = {
+    country: 'jo',
+    category: 'CarsForSale',
+    title: 'Toyota (Corolla)',
+    year_from: '2018',
+    year_to: '2024',
+    price_from: '5000',
+    has_images: 'true',
+    city: 'Amman',
+    lang: 'en',
+  };
+  const filters = normalizeListingFilters(exportRequestSchema.parse(input));
+  const listing = builder.buildListingsUrl({
+    query: createListingsQuery(input),
+    nowSeconds: 1_800_000_000,
+  });
+  const exportPage = builder.buildExportPageUrl({
+    filters,
+    nowSeconds: 1_800_000_000,
+    cursorMark: 'cursor-1',
+    rows: 500,
+  });
+
+  assert.deepEqual(exportPage.searchParams.getAll('fq'), listing.searchParams.getAll('fq'));
+  assert.equal(exportPage.searchParams.get('rows'), '500');
+  assert.equal(exportPage.searchParams.get('cursorMark'), 'cursor-1');
+  assert.equal(exportPage.searchParams.get('start'), null);
+  assert.equal(exportPage.searchParams.get('sort'), 'record_posted_time_i desc,id desc');
+});
+
+test('Solr export page maps listing documents and returns the next cursor mark', async () => {
+  let requestedUrl;
+  const solr = new SolrService({
+    queryBuilder: new SolrQueryBuilder('http://solr.test/solr'),
+    timeoutMs: 100,
+    fetchImpl: async (url) => {
+      requestedUrl = new URL(url);
+      return {
+        ok: true,
+        json: async () => ({
+          response: {
+            numFound: 1,
+            docs: [{
+              post_id: 21,
+              title_t: 'Car for sale',
+              price_d: 12000,
+              price_currency_code_s: 'JOD',
+              city_name_s: 'عمّان',
+              city_name_en_s: 'Amman',
+              image_uri_s: 'cars/car 1',
+              image_count_i: 2,
+            }],
+          },
+          nextCursorMark: 'cursor-next',
+        }),
+      };
+    },
+  });
+  const filters = normalizeListingFilters(exportRequestSchema.parse({
+    country: 'jo', category: 'CarsForSale', lang: 'en',
+  }));
+  const result = await solr.exportPage({
+    filters,
+    nowSeconds: 1_800_000_000,
+    cursorMark: '*',
+    rows: 500,
+  });
+
+  assert.equal(requestedUrl.searchParams.get('cursorMark'), '*');
+  assert.equal(result.nextCursorMark, 'cursor-next');
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.items[0], {
+    id: 21,
+    title: 'Car for sale',
+    price: 12000,
+    currency: 'JOD',
+    city: 'Amman',
+    image: 'https://arbokv2-images.sooqdev1.com/previews/640x480/cars/car%201.webp',
+    image_count: 2,
+  });
+});
+
+test('CSV row mapping quotes fields and neutralizes spreadsheet formulas', () => {
+  const row = mapListingToCsvRow({
+    id: 21,
+    title: '=IMPORT("bad")',
+    price: null,
+    currency: 'JOD',
+    city: 'Amman, East',
+    image: '',
+    image_count: 0,
+  });
+  assert.equal(row, '21,"\'=IMPORT(""bad"")",,JOD,"Amman, East",,0\r\n');
+});
+
+test('CSV writer keeps partial output temporary and renames only after completion', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'csv-writer-'));
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const writer = new CsvFileWriter(directory, id);
+  try {
+    await writer.start();
+    await writer.append([{
+      id: 21,
+      title: 'Car',
+      price: 12000,
+      currency: 'JOD',
+      city: 'Amman',
+      image: '',
+      image_count: 0,
+    }]);
+    assert.equal((await readdir(directory)).some((name) => name.endsWith('.tmp')), true);
+    await assert.rejects(readFile(writer.finalPath));
+
+    await writer.complete();
+    assert.equal(await readFile(writer.finalPath, 'utf8'),
+      'id,title,price,currency,city,image,image_count\r\n21,Car,12000,JOD,Amman,,0\r\n');
+    assert.deepEqual(await readdir(directory), [writer.fileName]);
+  } finally {
+    await writer.discard();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('CSV export pages through Solr and rejects more than 10,000 rows', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'csv-export-'));
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
+  const rows = Array.from({ length: 501 }, (_, index) => ({
+    id: index + 1,
+    title: `Listing ${index + 1}`,
+    price: null,
+    currency: '',
+    city: '',
+    image: '',
+    image_count: 0,
+  }));
+  const pageRequests = [];
+  const solr = {
+    exportPage: async (request) => {
+      pageRequests.push(request);
+      if (request.cursorMark === '*') {
+        return { total: 501, items: rows.slice(0, 500), nextCursorMark: 'cursor-1' };
+      }
+      return { total: 501, items: rows.slice(500), nextCursorMark: 'cursor-1' };
+    },
+  };
+  const service = new CsvExportService(solr, directory);
+
+  try {
+    const progress = [];
+    const count = await service.writeExport({
+      id,
+      filters,
+      onPageWritten: async (update) => { progress.push(update); },
+    });
+    assert.equal(count, 501);
+    assert.deepEqual(pageRequests.map((request) => request.cursorMark), ['*', 'cursor-1']);
+    assert.deepEqual(pageRequests.map((request) => request.rows), [500, 500]);
+    assert.deepEqual(progress.map((update) => update.rowsWritten), [500, 501]);
+    const csv = await readFile(join(directory, `${id}-export.csv`), 'utf8');
+    assert.equal(csv.trimEnd().split('\r\n').length, 502);
+
+    const tooManyRows = new CsvExportService({
+      exportPage: async () => ({ total: 10_001, items: [], nextCursorMark: '*' }),
+    }, directory);
+    await assert.rejects(tooManyRows.writeExport({
+      id: '4cc2bf90-4e7f-48ec-bd3f-a69d15990cd8',
+      filters,
+      onPageWritten: async () => {},
+    }), ExportRowLimitError);
+    await assert.rejects(readFile(join(directory, '4cc2bf90-4e7f-48ec-bd3f-a69d15990cd8-export.csv')));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('CSV export creates a header-only file for zero matches', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'csv-empty-export-'));
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const service = new CsvExportService({
+    exportPage: async () => ({ total: 0, items: [], nextCursorMark: '*' }),
+  }, directory);
+
+  try {
+    const count = await service.writeExport({
+      id,
+      filters: exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' }),
+      onPageWritten: async () => {},
+    });
+    assert.equal(count, 0);
+    assert.equal(await readFile(join(directory, `${id}-export.csv`), 'utf8'),
+      'id,title,price,currency,city,image,image_count\r\n');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('CSV export discards temporary output when Solr count changes between pages', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'csv-changing-export-'));
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  let calls = 0;
+  const service = new CsvExportService({
+    exportPage: async () => {
+      calls += 1;
+      return calls === 1
+        ? { total: 2, items: [], nextCursorMark: 'next' }
+        : { total: 3, items: [], nextCursorMark: 'next' };
+    },
+  }, directory);
+
+  try {
+    await assert.rejects(service.writeExport({
+      id,
+      filters: exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' }),
+      onPageWritten: async () => {},
+    }), (error) => error instanceof AppError && error.status === 502);
+    assert.deepEqual(await readdir(directory), []);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('export job processor saves progress and completes only after CSV generation', async () => {
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const message = exportMessageSchema.parse({
+    id,
+    filters: { country: 'jo', category: 'CarsForSale' },
+  });
+  const saved = [];
+  let writeCalls = 0;
+  const processor = new ExportJobProcessor({
+    store: {
+      get: async () => null,
+      save: async (record) => { saved.push(record); },
+    },
+    csvExportService: {
+      writeExport: async (input) => {
+        writeCalls += 1;
+        await input.onPageWritten({ rowsWritten: 1, totalRows: 2 });
+        return 2;
+      },
+    },
+  });
+  const signal = new AbortController().signal;
+
+  assert.equal(await processor.process({ message, attempt: 1, signal }), 'completed');
+  assert.deepEqual(saved.map((record) => record.status), ['active', 'active', 'completed']);
+  assert.equal(saved[1].progress, 50);
+  assert.equal(saved[2].rowCount, 2);
+
+  const completedProcessor = new ExportJobProcessor({
+    store: {
+      get: async () => saved[2],
+      save: async () => { throw new Error('completed work must not be saved again'); },
+    },
+    csvExportService: {
+      writeExport: async () => { throw new Error('completed work must not run again'); },
+    },
+  });
+  assert.equal(await completedProcessor.process({ message, attempt: 2, signal }), 'already_completed');
+  assert.equal(writeCalls, 1);
+});
+
+test('run consumer acks success and rejects malformed or retryable messages correctly', async () => {
+  const message = exportMessageSchema.parse({
+    id: '5222bf90-4e7f-48ec-bd3f-a69d15990cd8',
+    filters: { country: 'jo', category: 'CarsForSale' },
+  });
+  let attemptSeen;
+  const consumer = new ExportsRunConsumer({
+    process: async (input) => { attemptSeen = input.attempt; return 'completed'; },
+  });
+  const channel = createSettlementChannel();
+  const signal = new AbortController().signal;
+
+  await consumer.handle({
+    message: createBrokerMessage(message, { 'x-delivery-count': 2 }),
+    channel,
+    signal,
+  });
+  assert.equal(attemptSeen, 3);
+  assert.equal(channel.acknowledgements.length, 1);
+  assert.equal(channel.rejections.length, 0);
+
+  const malformedChannel = createSettlementChannel();
+  await consumer.handle({
+    message: createBrokerMessage('{bad json'),
+    channel: malformedChannel,
+    signal,
+  });
+  assert.equal(malformedChannel.rejections[0].requeue, false);
+
+  const retryConsumer = new ExportsRunConsumer({
+    process: async () => { throw new Error('temporary Solr failure'); },
+  });
+  const retryChannel = createSettlementChannel();
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await retryConsumer.handle({
+      message: createBrokerMessage(message),
+      channel: retryChannel,
+      signal,
+    });
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(retryChannel.acknowledgements.length, 0);
+  assert.equal(retryChannel.rejections[0].requeue, true);
+});
+
+test('run consumer sends permanent row-limit failures to the failed queue', async () => {
+  const message = exportMessageSchema.parse({
+    id: '5222bf90-4e7f-48ec-bd3f-a69d15990cd8',
+    filters: { country: 'jo', category: 'CarsForSale' },
+  });
+  const consumer = new ExportsRunConsumer({
+    process: async () => { throw new ExportRowLimitError(10_001); },
+  });
+  const channel = createSettlementChannel();
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await consumer.handle({
+      message: createBrokerMessage(message),
+      channel,
+      signal: new AbortController().signal,
+    });
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(channel.rejections[0].requeue, false);
+});
+
+test('failed consumer records the stored error before acknowledging', async () => {
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
+  const activeRecord = {
+    id,
+    filterKey: createExportFilterKey(filters),
+    createdAt: new Date().toISOString(),
+    status: 'active',
+    attempts: 3,
+    progress: 50,
+    rowsWritten: 500,
+    lastError: 'The search service is temporarily unavailable. Please try again.',
+  };
+  let savedRecord;
+  const consumer = new ExportsFailedConsumer({
+    get: async () => activeRecord,
+    save: async (record) => { savedRecord = record; },
+  });
+  const channel = createSettlementChannel();
+
+  await consumer.handle({
+    message: createBrokerMessage({ id, filters }),
+    channel,
+  });
+  assert.equal(savedRecord.status, 'failed');
+  assert.equal(savedRecord.attempts, 3);
+  assert.equal(savedRecord.lastError, activeRecord.lastError);
+  assert.equal(channel.acknowledgements.length, 1);
+});
+
+test('worker runtime cancels consumers, aborts active exports, then closes RabbitMQ', async () => {
+  const events = [];
+  const callbacks = {};
+  const makeChannel = (name) => ({
+    prefetch: async (count) => { events.push(`${name}:prefetch:${count}`); },
+    consume: async (queue, callback) => {
+      callbacks[name] = callback;
+      return { consumerTag: `${name}-tag` };
+    },
+    cancel: async (tag) => { events.push(`${name}:cancel:${tag}`); },
+    close: async () => { events.push(`${name}:close`); },
+  });
+  const runChannel = makeChannel('run');
+  const failedChannel = makeChannel('failed');
+  const runtime = new ExportWorkerRuntime({
+    runChannel,
+    failedChannel,
+    topologyChannel: { close: async () => { events.push('topology:close'); } },
+    connection: { close: async () => { events.push('connection:close'); } },
+    runConsumer: {
+      handle: ({ signal }) => new Promise((resolve) => {
+        signal.addEventListener('abort', () => { events.push('run:aborted'); resolve(); }, { once: true });
+      }),
+    },
+    failedConsumer: { handle: async () => {} },
+  });
+
+  await runtime.start();
+  assert.ok(events.includes('run:prefetch:2'));
+  callbacks.run(createBrokerMessage({ id: 'job' }));
+  await runtime.shutdown();
+
+  assert.ok(events.indexOf('run:cancel:run-tag') < events.indexOf('run:aborted'));
+  assert.ok(events.indexOf('run:aborted') < events.indexOf('run:close'));
+  assert.ok(events.indexOf('run:close') < events.indexOf('connection:close'));
+});
+
+test('shutdown abort leaves a partial CSV temporary and the delivery unsettled', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worker-abort-export-'));
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
+  const message = exportMessageSchema.parse({ id, filters });
+  const saved = [];
+  let secondPageStarted;
+  const waitingForSecondPage = new Promise((resolve) => { secondPageStarted = resolve; });
+  let fetchCount = 0;
+  const solr = new SolrService({
+    queryBuilder: new SolrQueryBuilder('http://solr.test/solr'),
+    timeoutMs: 1000,
+    fetchImpl: async (_url, options) => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return {
+          ok: true,
+          json: async () => ({
+            response: {
+              numFound: 501,
+              docs: Array.from({ length: 500 }, (_, index) => ({
+                post_id: index + 1,
+                title_t: `Listing ${index + 1}`,
+                image_count_i: 0,
+              })),
+            },
+            nextCursorMark: 'cursor-1',
+          }),
+        };
+      }
+
+      secondPageStarted();
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('fetch aborted')), { once: true });
+      });
+    },
+  });
+  const processor = new ExportJobProcessor({
+    store: {
+      get: async () => null,
+      save: async (record) => { saved.push(record); },
+    },
+    csvExportService: new CsvExportService(solr, directory),
+  });
+  const consumer = new ExportsRunConsumer(processor);
+  const channel = createSettlementChannel();
+  const abortController = new AbortController();
+
+  try {
+    const handling = consumer.handle({
+      message: createBrokerMessage(message),
+      channel,
+      signal: abortController.signal,
+    });
+    await waitingForSecondPage;
+    abortController.abort(new Error('Worker is shutting down.'));
+    await handling;
+
+    assert.deepEqual(channel.acknowledgements, []);
+    assert.deepEqual(channel.rejections, []);
+    assert.equal(saved.some((record) => record.status === 'completed' || record.status === 'failed'), false);
+    assert.deepEqual(await readdir(directory), []);
+  } finally {
+    abortController.abort();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('builds Solr listing and localized city URLs using city-specific fields only', () => {
   const builder = new SolrQueryBuilder('http://solr.test/solr');
   const query = createListingsQuery({
@@ -421,7 +953,7 @@ test('builds Solr listing and localized city URLs using city-specific fields onl
   assert.equal(url.pathname, '/solr/country12/select');
   assert.equal(url.searchParams.get('start'), '0');
   assert.equal(url.searchParams.get('rows'), '20');
-  assert.equal(url.searchParams.get('sort'), 'record_posted_time_i desc,post_id desc');
+  assert.equal(url.searchParams.get('sort'), 'record_posted_time_i desc,id desc');
   assert.ok(url.searchParams.getAll('fq').includes('title_t:"Toyota \\(Corolla\\)"'));
   assert.ok(url.searchParams.getAll('fq').includes('city_name_en_s:"Amman"'));
   assert.ok(url.searchParams.getAll('fq').includes('cp_Car_Year_value_i:[2018 TO 2024]'));
@@ -505,6 +1037,28 @@ test('maps Solr error replies, network failures, and timeouts to distinct status
       return true;
     });
   }
+
+  const solrWithErrorBody = new SolrService({
+    queryBuilder: builder,
+    timeoutMs: 100,
+    fetchImpl: async () => ({
+      ok: false,
+      status: 400,
+      text: async () => '{"error":{"msg":"cursorMark sort must include uniqueKey"}}',
+    }),
+  });
+  await assert.rejects(solrWithErrorBody.exportPage({
+    filters: normalizeListingFilters(exportRequestSchema.parse({
+      country: 'jo', category: 'CarsForSale',
+    })),
+    nowSeconds: 1_800_000_000,
+    cursorMark: '*',
+    rows: 500,
+  }), (error) => {
+    assert.equal(error.status, 502);
+    assert.match(error.cause.message, /cursorMark sort must include uniqueKey/);
+    return true;
+  });
 });
 
 test('controllers preserve city options and return an empty successful search', async () => {

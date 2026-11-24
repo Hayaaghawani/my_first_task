@@ -17,7 +17,7 @@ import {
 
 type ExportServiceDependencies = {
   store: Pick<ExportStore,
-    "clearDuplicateLookup" | "createWaiting" | "findInProgressByFilterKey" | "get" | "save">;
+    "clearDuplicateLookup" | "createWaiting" | "findExportByFilterKey" | "get" | "save">;
   publisher: Pick<ConfirmChannel, "publish" | "waitForConfirms">;
   exportsDirectory: string;
 };
@@ -130,10 +130,10 @@ export class ExportService {
     filterKey: string;
   }): Promise<{ id: string }> {
     try {
-      const existing = await this.store.findInProgressByFilterKey(input.filterKey);
+      const existing = await this.store.findExportByFilterKey(input.filterKey);
       if (existing !== null) return { id: existing.id };
 
-      // what if filterkey is reserved but no in-progress export? This can happen if the previous export failed to queue or deleted.
+      // what if filterkey is reserved but no in-progress/completed export? This can happen if the previous export failed to queue or deleted.
       await this.store.clearDuplicateLookup(input.filterKey); // this line removes the stale mapping before attempting a new reservation.
       const record = {
         id: randomUUID(),
@@ -145,7 +145,7 @@ export class ExportService {
 
       const reserved = await this.store.createWaiting(record);
       if (!reserved){
-        const concurrentExport = await this.store.findInProgressByFilterKey(input.filterKey);
+        const concurrentExport = await this.store.findExportByFilterKey(input.filterKey);
         if (concurrentExport !== null) // in case another app instance reserved the filter key after we cleared the stale mapping, we check again for an in-progress export.
           return { id: concurrentExport.id };
         throw new Error("The export filter key is reserved without an in-progress export."); // inconsistent state, should not happen under normal circumstances.

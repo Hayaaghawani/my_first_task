@@ -48,12 +48,14 @@ export class ExportStore {
       ttlSeconds: NO_EXPIRATION,
     });
 
-    if (validRecord.status === "waiting" || validRecord.status === "active") {
+    if (validRecord.status !== "failed") {
       await this.cache.add({
         key: this.filterKey(validRecord.filterKey),
         value: validRecord.id,
         ttlSeconds: NO_EXPIRATION,
       });
+    } else {
+      await this.cache.delete(this.filterKey(validRecord.filterKey));
     }
   }
 
@@ -73,13 +75,13 @@ export class ExportStore {
     return result.data;
   }
 
-  async findInProgressByFilterKey(filterKey: string): Promise<ExportStatusRecord | null> {
+  async findExportByFilterKey(filterKey: string): Promise<ExportStatusRecord | null> {
     const id = await this.cache.get<unknown>(this.filterKey(filterKey));
     if (typeof id !== "string" || !exportIdSchema.safeParse(id).success) return null;
 
     const record = await this.get(id);
     if (record?.filterKey === filterKey
-      && (record.status === "waiting" || record.status === "active")) {
+      && record.status !== "failed") {
       return record;
     }
     return null;

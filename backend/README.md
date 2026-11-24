@@ -4,9 +4,10 @@ This service exposes read-only APIs for retrieving an OpenSooq listing by ID fro
 
 ## Prerequisites
 
-- Node.js 18 or newer
+- Node.js 18.17 or newer
 - MySQL access with a read-only account for the OpenSooq database
 - A reachable Memcached server
+- Docker Compose for RabbitMQ
 - npm
 
 ## Configure the environment
@@ -30,15 +31,17 @@ cp .env.example .env
 | `FRONTEND_ORIGIN` | Browser origin allowed to call the API | `http://localhost:5173` |
 | `SOLR_URL` | Base Solr URL, up to but not including the collection/core name | Required |
 | `SOLR_TIMEOUT_MS` | Maximum time to wait for Solr | `3000` |
+| `RABBITMQ_URL` | RabbitMQ connection used by the API and export worker | `amqp://localhost:5672` |
 
 Keep `.env` private; do not commit database credentials. Use a database account that has only `SELECT` permission.
 
 ## Install and run locally
 
-Start MySQL access, Memcached, and Solr, then run:
+Start MySQL access, Memcached, and Solr. Start RabbitMQ, then run the API:
 
 ```bash
 npm install
+docker compose up -d rabbitmq
 npm run build
 npm start
 ```
@@ -50,6 +53,34 @@ curl -i http://localhost:3001/api/listing/12345
 ```
 
 Replace `12345` with an ID that exists in the configured database. The endpoint is `GET /api/listing/:id`.
+
+Run the export worker in a second terminal:
+
+```bash
+npm run worker
+```
+
+The API and worker load the same `.env` file and need the same `RABBITMQ_URL`, `SOLR_URL`, and Memcached settings. `npm run worker` builds the TypeScript and starts `dist/worker.js` as a separate process.
+
+### Asynchronous CSV exports
+
+`POST /exports` accepts a JSON body using the same country, category, and filter parameters as `GET /listings`. For example:
+
+```bash
+curl -i -X POST http://localhost:3001/exports \
+  -H 'Content-Type: application/json' \
+  -d '{"country":"jo","category":"CarsForSale","year_from":"2018"}'
+```
+
+The API returns `202` with an `id` and `status_url`. It first records a waiting status and reserves the normalized filter key in Memcached, then publishes a persistent job and waits for the RabbitMQ publisher confirm. Requests with the same filters while the export is waiting or active return the existing ID.
+
+Poll the returned status URL with `GET /exports/:id`. The response is `waiting`, `active` with a progress percentage, `completed` with `row_count`, or `failed` with a safe error message. `GET /exports/:id/file` downloads the CSV after completion. It returns `409` while the export is in progress and `404` for an unknown ID or missing completed file.
+
+The worker pages Solr with 500 rows per request and caps an export at 10,000 rows. It writes files under `data/exports/` using a temporary file and renames the file only after completion. The worker consumes two run messages concurrently. Solr failures are retried by the configured quorum queue; malformed requests and permanent row-limit failures go directly to `exports.failed`. RabbitMQ management is available at `http://localhost:15672` with the default local `guest` / `guest` credentials.
+
+For a focused manual check, submit the same request twice while it is waiting or active and confirm the IDs match and only one job is queued. In the management UI, observe a run message move from ready to unacknowledged while the worker processes it. To inspect retries, temporarily configure the worker to use an unreachable `SOLR_URL`, submit an export, and observe the delayed deliveries and eventual `exports.failed` message. The configured delivery limit of two failed redeliveries is intended to allow three total attempts; confirm that count and delays in the UI. To check redelivery on shutdown, interrupt the worker during a multi-page export, restart it, and confirm it completes while no partial CSV is downloadable.
+
+Export status lives in Memcached, so a Memcached restart or eviction can remove tracking records. CSV files are local to the worker host and are not shared automatically across multiple worker hosts.
 
 ## Request flow
 
@@ -120,6 +151,7 @@ For example, with PM2:
 
 ```bash
 pm2 start npm --name listing-api -- start
+pm2 start npm --name listing-worker -- run worker
 pm2 save
 ```
 
@@ -133,4 +165,4 @@ Run the unit and route tests with:
 npm test
 ```
 
-The tests cover configuration and query validation, Solr URL filters and localized city fields, response mapping, empty results, Solr status classification, and central error response formatting.
+The tests cover configuration and query validation, Solr URL filters and localized city fields, CSV mapping and paging, export status transitions, message acknowledgement and retry decisions, shutdown cancellation, empty results, Solr status classification, and central error response formatting. RabbitMQ timing and broker redelivery still need to be checked with the management UI.

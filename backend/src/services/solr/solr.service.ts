@@ -1,4 +1,5 @@
 import { AppError, ErrorCode } from "../../errors/app-error";
+import type { NormalizedListingFilters } from "../../schemas/listing-filters.schema.js";
 import type { CityOptionsQuery, ListingsQuery } from "../../schemas/listings.schema";
 import type {
   ListingItem,
@@ -6,6 +7,12 @@ import type {
   ListingsGateway,
 } from "../listings-gateway";
 import { SolrQueryBuilder } from "./solr-query.builder";
+
+export type SolrExportPage = {
+  total: number;
+  items: ListingItem[];
+  nextCursorMark: string;
+};
 
 type SolrRecord = Record<string, unknown>;
 type SolrFieldValue = string | number | null | readonly (string | number | null)[];
@@ -142,6 +149,34 @@ export class SolrService implements ListingsGateway {
     };
   }
 
+  async exportPage(input: {
+    filters: NormalizedListingFilters;
+    nowSeconds: number;
+    cursorMark: string;
+    rows: number;
+    signal?: AbortSignal;
+  }): Promise<SolrExportPage> {
+    const url = this.queryBuilder.buildExportPageUrl(input);
+    const body = await this.requestJson(url, input.signal);
+    const response = body.response;
+
+    if (
+      !isRecord(response)
+      || !Number.isSafeInteger(response.numFound)
+      || !Array.isArray(response.docs)
+      || typeof body.nextCursorMark !== "string"
+    ) {
+      throw this.invalidSolrResponse("The search service returned an invalid export page.");
+    }
+
+    return {
+      total: response.numFound as number,
+      items: response.docs.map((document) =>
+        mapListingDocument(asListingDocument(document), input.filters.lang)),
+      nextCursorMark: body.nextCursorMark,
+    };
+  }
+
   async listCities(query: CityOptionsQuery): Promise<string[]> {
     const url = this.queryBuilder.buildCitiesUrl({
       query,
@@ -162,22 +197,37 @@ export class SolrService implements ListingsGateway {
     ))].sort((left, right) => left.localeCompare(right, query.lang));
   }
 
-  private async requestJson(url: URL): Promise<SolrRecord> {
+  private async requestJson(url: URL, signal?: AbortSignal): Promise<SolrRecord> {
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: signal === undefined
+          ? AbortSignal.timeout(this.timeoutMs)
+          : AbortSignal.any([AbortSignal.timeout(this.timeoutMs), signal]),
       });
     } catch (error) {
       throw asSolrFailure(error);
     }
 
     if (!response.ok) {
+      const responseText = typeof response.text === "function"
+        ? (await response.text().catch(() => "")).trim().slice(0, 2_000)
+        : "";
+      const sort = url.searchParams.get("sort");
+      const cursorMark = url.searchParams.get("cursorMark");
+      const requestDetails = [
+        ...(sort === null ? [] : [`sort=${sort}`]),
+        ...(cursorMark === null ? [] : [`cursorMark=${cursorMark}`]),
+      ].join(", ");
       throw new AppError({
         status: 502,
         code: ErrorCode.SOLR_ERROR,
         publicMessage: "The search service returned an error. Please try again.",
-        cause: new Error(`Solr returned HTTP ${response.status}`),
+        cause: new Error([
+          `Solr returned HTTP ${response.status} for ${url.pathname}`,
+          requestDetails,
+          responseText,
+        ].filter(Boolean).join("; ")),
       });
     }
 
