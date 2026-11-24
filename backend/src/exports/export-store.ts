@@ -5,8 +5,8 @@ import {
   type ExportStatusRecord,
 } from "../schemas/exports.schema.js";
 
-const EXPORT_STATUS_PREFIX = "exports:status:";
-const EXPORT_FILTER_PREFIX = "exports:filter:";
+const EXPORT_STATUS_PREFIX = "exports:status:"; // Prefix for keys storing export status records in the cache
+const EXPORT_FILTER_PREFIX = "exports:filter:"; // Prefix for keys storing filter keys associated with export status records in the cache
 const NO_EXPIRATION = 0;
 
 export class ExportStore {
@@ -25,7 +25,7 @@ export class ExportStore {
     });
 
     try {
-      const reserved = await this.cache.add({
+      const reserved = await this.cache.add({ //try to reserve the filter key for this export
         key: this.filterKey(validRecord.filterKey),
         value: validRecord.id,
         ttlSeconds: NO_EXPIRATION,
@@ -42,7 +42,7 @@ export class ExportStore {
 
   async save(record: ExportStatusRecord): Promise<void> {
     const validRecord = exportStatusRecordSchema.parse(record);
-    await this.cache.set({
+    await this.cache.set({           // Update the status record in the cache, as set is used to overwrite existing records
       key: this.statusKey(validRecord.id),
       value: validRecord,
       ttlSeconds: NO_EXPIRATION,
