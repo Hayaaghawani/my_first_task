@@ -13,4 +13,18 @@ export class ExportsController {
       status_url: `${request.baseUrl}/${id}`,
     });
   };
+
+  readonly getStatus: RequestHandler = async (_request, response) => {
+    const id = response.locals.validatedParams as string;
+    const status = await this.exportService.getStatus({ id });
+    response.status(200).json(status);
+  };
+
+  readonly download: RequestHandler = async (_request, response, next) => {
+    const id = response.locals.validatedParams as string;
+    const file = await this.exportService.getDownload({ id });
+    response.download(file.path, file.fileName, (error) => {
+      if (error) next(error);
+    });
+  };
 }

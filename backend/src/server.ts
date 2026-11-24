@@ -32,6 +32,7 @@ async function startServer(): Promise<void> {
     const exportService = new ExportService({
       store: new ExportStore(cache),
       publisher: rabbit.channel,
+      exportsDirectory: config.exportsDirectory,
     });
     const app = createApp({
       config,

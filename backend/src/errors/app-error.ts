@@ -7,13 +7,16 @@ export const ErrorCode = {
   SOLR_TIMEOUT: "SOLR_TIMEOUT",
   EXPORT_QUEUE_UNAVAILABLE: "EXPORT_QUEUE_UNAVAILABLE",
   EXPORT_STORE_UNAVAILABLE: "EXPORT_STORE_UNAVAILABLE",
+  EXPORT_NOT_FOUND: "EXPORT_NOT_FOUND",
+  EXPORT_NOT_READY: "EXPORT_NOT_READY",
+  EXPORT_FILE_NOT_FOUND: "EXPORT_FILE_NOT_FOUND",
   INTERNAL: "INTERNAL",
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
 
 type AppErrorOptions = {
-  status: 400 | 404 | 500 | 502 | 503 | 504;
+  status: 400 | 404 | 409 | 500 | 502 | 503 | 504;
   code: ErrorCode;
   publicMessage: string;
   field?: string;

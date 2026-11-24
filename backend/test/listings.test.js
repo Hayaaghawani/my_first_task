@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const { loadConfig } = require('../dist/config/env');
 const { ListingController } = require('../dist/controllers/listing.controller');
 const { ListingsController } = require('../dist/controllers/listings.controller');
@@ -9,8 +12,9 @@ const { errorHandler } = require('../dist/middleware/error-handler');
 const { notFoundHandler } = require('../dist/middleware/not-found');
 const { validateQuery } = require('../dist/middleware/validate-query');
 const { validateBody } = require('../dist/middleware/validate-body');
+const { validateParams } = require('../dist/middleware/validate-params');
 const { listingsQuerySchema } = require('../dist/schemas/listings.schema');
-const { exportRequestSchema } = require('../dist/schemas/exports.schema');
+const { exportIdSchema, exportRequestSchema } = require('../dist/schemas/exports.schema');
 const { normalizeListingFilters } = require('../dist/schemas/listing-filters.schema');
 const { createExportFilterKey } = require('../dist/exports/export-filter-key');
 const { ExportStore } = require('../dist/exports/export-store');
@@ -154,7 +158,7 @@ test('export creation waits for publisher confirm before returning the accepted 
       await confirmPromise;
     },
   };
-  const service = new ExportService({ store, publisher });
+  const service = new ExportService({ store, publisher, exportsDirectory: '/tmp/exports' });
   const creation = service.create({ filters });
 
   await new Promise((resolve) => setImmediate(resolve));
@@ -196,6 +200,7 @@ test('duplicate export filters return the waiting export id without publishing a
       publish: () => { publishes += 1; return true; },
       waitForConfirms: async () => {},
     },
+    exportsDirectory: '/tmp/exports',
   });
 
   assert.deepEqual(await service.create({ filters }), { id: existing.id });
@@ -298,6 +303,106 @@ test('export controller returns 202 and builds the status URL from its mounted p
     id: 'export-123',
     status_url: '/exports/export-123',
   });
+});
+
+test('export status endpoint maps every stored state to the public response', async () => {
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const base = { id, filterKey: 'a'.repeat(64), createdAt: new Date().toISOString() };
+  const cases = [
+    [{ ...base, status: 'waiting', attempts: 0 }, { id, status: 'waiting' }],
+    [{ ...base, status: 'active', attempts: 1, progress: 45, rowsWritten: 500 },
+      { id, status: 'active', progress: 45 }],
+    [{ ...base, status: 'completed', attempts: 1, rowCount: 720 },
+      { id, status: 'completed', row_count: 720 }],
+    [{ ...base, status: 'failed', attempts: 3, lastError: 'Solr is unavailable.' },
+      { id, status: 'failed', error: 'Solr is unavailable.' }],
+  ];
+
+  for (const [record, expected] of cases) {
+    const service = new ExportService({
+      store: { get: async () => record },
+      publisher: {},
+      exportsDirectory: '/tmp/exports',
+    });
+    assert.deepEqual(await service.getStatus({ id }), expected);
+  }
+});
+
+test('export status returns 404 for an unknown id and validates the path id', async () => {
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const service = new ExportService({
+    store: { get: async () => null },
+    publisher: {},
+    exportsDirectory: '/tmp/exports',
+  });
+  await assert.rejects(service.getStatus({ id }), (error) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.status, 404);
+    assert.equal(error.code, ErrorCode.EXPORT_NOT_FOUND);
+    return true;
+  });
+
+  let validationError;
+  await new Promise((resolve) => {
+    validateParams(exportIdSchema)({ params: { id: 'not-a-uuid' } }, createResponse(), (error) => {
+      validationError = error;
+      resolve();
+    });
+  });
+  assert.equal(validationError.status, 400);
+  assert.equal(validationError.field, 'id');
+});
+
+test('file endpoint allows only completed exports and sends the CSV as an attachment', async () => {
+  const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
+  const directory = await mkdtemp(join(tmpdir(), 'export-download-'));
+  const fileName = `${id}-export.csv`;
+  const filePath = join(directory, fileName);
+  await writeFile(filePath, 'id,title\r\n1,Car\r\n', 'utf8');
+
+  try {
+    const waiting = {
+      id,
+      filterKey: 'a'.repeat(64),
+      createdAt: new Date().toISOString(),
+      status: 'waiting',
+      attempts: 0,
+    };
+    const waitingService = new ExportService({
+      store: { get: async () => waiting },
+      publisher: {},
+      exportsDirectory: directory,
+    });
+    await assert.rejects(waitingService.getDownload({ id }), (error) => {
+      assert.equal(error.status, 409);
+      assert.equal(error.code, ErrorCode.EXPORT_NOT_READY);
+      return true;
+    });
+
+    const completed = {
+      ...waiting,
+      status: 'completed',
+      attempts: 1,
+      rowCount: 1,
+    };
+    const service = new ExportService({
+      store: { get: async () => completed },
+      publisher: {},
+      exportsDirectory: directory,
+    });
+    const controller = new ExportsController(service);
+    const response = createResponse();
+    response.locals.validatedParams = id;
+    response.download = (path, name, callback) => {
+      response.sentFile = { path, name };
+      callback();
+      return response;
+    };
+    await controller.download({}, response, (error) => { throw error; });
+    assert.deepEqual(response.sentFile, { path: filePath, name: fileName });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('builds Solr listing and localized city URLs using city-specific fields only', () => {
