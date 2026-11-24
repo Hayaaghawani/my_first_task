@@ -1,7 +1,6 @@
 import type { Channel, ConsumeMessage } from "amqplib";
-import { ExportRowLimitError } from "../services/csv-export.service.js";
-import { ExportJobProcessor, logWorkerFailure } from "../services/export-job-processor.js";
-import { exportMessageSchema } from "../schemas/exports.schema.js";
+import { ExportJobProcessor, ExportRowLimitError, logWorkerFailure } from "../services/index.js";
+import { exportMessageSchema } from "../schemas/index.js";
 
 export class ExportsRunConsumer {
   constructor(private readonly processor: ExportJobProcessor) {}

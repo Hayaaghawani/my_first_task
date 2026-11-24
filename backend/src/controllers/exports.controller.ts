@@ -1,6 +1,6 @@
 import type { RequestHandler } from "express";
-import type { ExportRequestFilters } from "../schemas/exports.schema.js";
-import { ExportService } from "../services/export.service.js";
+import type { ExportRequestFilters } from "../schemas/index.js";
+import { ExportService } from "../services/index.js";
 
 export class ExportsController {
   constructor(private readonly exportService: ExportService) {}

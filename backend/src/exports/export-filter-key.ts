@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import {
   normalizeListingFilters,
   type ListingFiltersInput,
-} from "../schemas/listing-filters.schema.js";
+} from "../schemas/index.js";
 
 export function createExportFilterKey(filters: ListingFiltersInput): string {
   const normalizedFilters = normalizeListingFilters(filters);

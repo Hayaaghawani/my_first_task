@@ -1,10 +1,10 @@
 import { Router } from "express";
-import { ListingsController } from "../controllers/listings.controller";
-import { validateQuery } from "../middleware/validate-query";
+import { ListingsController } from "../controllers/index.js";
+import { validateQuery } from "../middleware/index.js";
 import {
   cityOptionsQuerySchema,
   listingsQuerySchema,
-} from "../schemas/listings.schema.js";
+} from "../schemas/index.js";
 
 export function createListingsRouter(controller: ListingsController): Router {
   const router = Router();

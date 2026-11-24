@@ -2,17 +2,17 @@ import "dotenv/config";
 import { createApp } from "./app.js";
 import { MemcachedCache } from "./cache/memcached-cache.js";
 import { loadConfig } from "./config/env.js";
-import { ListingController } from "./controllers/listing.controller.js";
-import { ListingsController } from "./controllers/listings.controller.js";
-import { ExportsController } from "./controllers/exports.controller.js";
+import { ExportsController, ListingController, ListingsController } from "./controllers/index.js";
 import { createDatabase } from "./db/database.js";
-import { ExportStore } from "./exports/export-store.js";
+import { ExportStore } from "./exports/index.js";
 import { connectRabbit } from "./rabbit.js";
-import { ListingService } from "./services/listing.service.js";
-import { ListingsService } from "./services/listings.service.js";
-import { ExportService } from "./services/export.service.js";
-import { SolrQueryBuilder } from "./services/solr/solr-query.builder.js";
-import { SolrService } from "./services/solr/solr.service.js";
+import {
+  ExportService,
+  ListingService,
+  ListingsService,
+  SolrQueryBuilder,
+  SolrService,
+} from "./services/index.js";
 
 async function startServer(): Promise<void> {
   const config = loadConfig();

@@ -7,13 +7,12 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import type { ConfirmChannel } from "amqplib";
 import { AppError, ErrorCode } from "../errors/app-error.js";
-import { createExportFilterKey } from "../exports/export-filter-key.js";
-import { ExportStore } from "../exports/export-store.js";
+import { createExportFilterKey, ExportStore } from "../exports/index.js";
 import {
   exportIdSchema,
   type ExportRequestFilters,
   type ExportStatusRecord,
-} from "../schemas/exports.schema.js";
+} from "../schemas/index.js";
 
 type ExportServiceDependencies = {
   store: Pick<ExportStore,

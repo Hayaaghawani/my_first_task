@@ -1,12 +1,11 @@
-import { AppError, ErrorCode } from "../../errors/app-error";
-import type { NormalizedListingFilters } from "../../schemas/listing-filters.schema.js";
-import type { CityOptionsQuery, ListingsQuery } from "../../schemas/listings.schema";
+import { AppError, ErrorCode } from "../../errors/app-error.js";
+import type { CityOptionsQuery, ListingsQuery, NormalizedListingFilters } from "../../schemas/index.js";
 import type {
   ListingItem,
   ListingSearchResult,
   ListingsGateway,
-} from "../listings-gateway";
-import { SolrQueryBuilder } from "./solr-query.builder";
+} from "../listings-gateway.js";
+import { SolrQueryBuilder } from "./solr-query.builder.js";
 
 export type SolrExportPage = {
   total: number;

@@ -1,13 +1,12 @@
 import express from "express";
-import type { AppConfig } from "./config/env";
-import { ListingController } from "./controllers/listing.controller";
-import { ListingsController } from "./controllers/listings.controller";
-import { ExportsController } from "./controllers/exports.controller";
-import { errorHandler } from "./middleware/error-handler";
-import { notFoundHandler } from "./middleware/not-found";
-import { createExportsRouter } from "./routes/exports.routes";
-import { createListingRouter } from "./routes/listing.routes";
-import { createListingsRouter } from "./routes/listings.routes";
+import type { AppConfig } from "./config/env.js";
+import { ExportsController, ListingController, ListingsController } from "./controllers/index.js";
+import { errorHandler, notFoundHandler } from "./middleware/index.js";
+import {
+  createExportsRouter,
+  createListingRouter,
+  createListingsRouter,
+} from "./routes/index.js";
 
 type AppDependencies = {
   config: AppConfig;

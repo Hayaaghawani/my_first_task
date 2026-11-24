@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, rename, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import type { ListingItem } from "../services/listings-gateway.js";
-import { exportIdSchema } from "../schemas/exports.schema.js";
+import { exportIdSchema } from "../schemas/index.js";
 
 const CSV_HEADER = "id,title,price,currency,city,image,image_count\r\n";
 

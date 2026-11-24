@@ -3,7 +3,7 @@ import {
   exportIdSchema,
   exportStatusRecordSchema,
   type ExportStatusRecord,
-} from "../schemas/exports.schema.js";
+} from "../schemas/index.js";
 
 const EXPORT_STATUS_PREFIX = "exports:status:"; // Prefix for keys storing export status records in the cache
 const EXPORT_FILTER_PREFIX = "exports:filter:"; // Prefix for keys storing filter keys associated with export status records in the cache
@@ -21,7 +21,7 @@ export class ExportStore {
     await this.cache.set({
       key: statusKey,
       value: validRecord,
-      ttlSeconds: NO_EXPIRATION,
+      ttlSeconds: NO_EXPIRATION, //bad practise to use no expiration for cache entries, but in this case, we want to ensure that the export status is always available until it is explicitly removed or updated.
     });
 
     try {

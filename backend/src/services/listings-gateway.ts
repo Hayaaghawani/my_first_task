@@ -1,4 +1,4 @@
-import type { CityOptionsQuery, ListingsQuery } from "../schemas/listings.schema";
+import type { CityOptionsQuery, ListingsQuery } from "../schemas/index.js";
 
 export type ListingItem = {
   id: number | string;

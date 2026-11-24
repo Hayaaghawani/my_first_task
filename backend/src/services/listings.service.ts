@@ -1,8 +1,8 @@
-import type { CityOptionsQuery, ListingsQuery } from "../schemas/listings.schema";
+import type { CityOptionsQuery, ListingsQuery } from "../schemas/index.js";
 import type {
   ListingItem,
   ListingsGateway,
-} from "./listings-gateway";
+} from "./listings-gateway.js";
 
 export type ListingsResponse = {
   items: ListingItem[];

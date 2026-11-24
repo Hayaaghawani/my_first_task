@@ -2,8 +2,8 @@ import type { RequestHandler } from "express";
 import type {
   CityOptionsQuery,
   ListingsQuery,
-} from "../schemas/listings.schema";
-import { ListingsService } from "../services/listings.service";
+} from "../schemas/index.js";
+import { ListingsService } from "../services/index.js";
 
 export class ListingsController {
   constructor(private readonly listingsService: ListingsService) {}

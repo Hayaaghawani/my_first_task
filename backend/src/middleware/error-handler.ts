@@ -1,5 +1,5 @@
 import type { ErrorRequestHandler } from "express";
-import { AppError, ErrorCode } from "../errors/app-error";
+import { AppError, ErrorCode } from "../errors/app-error.js";
 
 type ErrorBody = {
   code: ErrorCode;

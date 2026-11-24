@@ -4,30 +4,29 @@ const { mkdtemp, readFile, readdir, rm, writeFile } = require('node:fs/promises'
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { loadConfig } = require('../dist/config/env');
-const { ListingController } = require('../dist/controllers/listing.controller');
-const { ListingsController } = require('../dist/controllers/listings.controller');
-const { ExportsController } = require('../dist/controllers/exports.controller');
+const { ExportsController, ListingController, ListingsController } = require('../dist/controllers');
 const { AppError, ErrorCode } = require('../dist/errors/app-error');
-const { errorHandler } = require('../dist/middleware/error-handler');
-const { notFoundHandler } = require('../dist/middleware/not-found');
-const { validateQuery } = require('../dist/middleware/validate-query');
-const { validateBody } = require('../dist/middleware/validate-body');
-const { validateParams } = require('../dist/middleware/validate-params');
-const { listingsQuerySchema } = require('../dist/schemas/listings.schema');
-const { exportIdSchema, exportMessageSchema, exportRequestSchema } = require('../dist/schemas/exports.schema');
-const { normalizeListingFilters } = require('../dist/schemas/listing-filters.schema');
-const { createExportFilterKey } = require('../dist/exports/export-filter-key');
-const { ExportStore } = require('../dist/exports/export-store');
-const { CsvFileWriter, mapListingToCsvRow } = require('../dist/exports/csv-file-writer');
-const { CsvExportService, ExportRowLimitError } = require('../dist/services/csv-export.service');
-const { ExportJobProcessor } = require('../dist/services/export-job-processor');
-const { ExportsRunConsumer } = require('../dist/consumers/exports-run.consumer');
-const { ExportsFailedConsumer } = require('../dist/consumers/exports-failed.consumer');
+const { errorHandler, notFoundHandler, validateBody, validateParams, validateQuery } = require('../dist/middleware');
+const {
+  exportIdSchema,
+  exportMessageSchema,
+  exportRequestSchema,
+  listingsQuerySchema,
+  normalizeListingFilters,
+} = require('../dist/schemas');
+const { createExportFilterKey, CsvFileWriter, ExportStore, mapListingToCsvRow } = require('../dist/exports');
+const { ExportsFailedConsumer, ExportsRunConsumer } = require('../dist/consumers');
 const { ExportWorkerRuntime } = require('../dist/worker-runtime');
-const { ExportService } = require('../dist/services/export.service');
-const { ListingsService, getPagingMeta } = require('../dist/services/listings.service');
-const { SolrQueryBuilder } = require('../dist/services/solr/solr-query.builder');
-const { SolrService } = require('../dist/services/solr/solr.service');
+const {
+  CsvExportService,
+  ExportJobProcessor,
+  ExportRowLimitError,
+  ExportService,
+  ListingsService,
+  getPagingMeta,
+  SolrQueryBuilder,
+  SolrService,
+} = require('../dist/services');
 
 const validEnvironment = {
   SOLR_URL: 'http://solr.test/solr',

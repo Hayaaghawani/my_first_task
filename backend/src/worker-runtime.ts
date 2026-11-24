@@ -1,7 +1,6 @@
 import type { Channel, ChannelModel, ConfirmChannel } from "amqplib";
 import { EXPORTS_FAILED_QUEUE, EXPORTS_RUN_QUEUE } from "./rabbit.js";
-import { ExportsFailedConsumer } from "./consumers/exports-failed.consumer.js";
-import { ExportsRunConsumer } from "./consumers/exports-run.consumer.js";
+import { ExportsFailedConsumer, ExportsRunConsumer } from "./consumers/index.js";
 
 type WorkerRuntimeDependencies = {
   runChannel: Channel;

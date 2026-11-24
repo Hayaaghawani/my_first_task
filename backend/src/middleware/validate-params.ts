@@ -1,6 +1,6 @@
 import type { RequestHandler } from "express";
 import type { ZodType } from "zod";
-import { AppError, ErrorCode } from "../errors/app-error";
+import { AppError, ErrorCode } from "../errors/app-error.js";
 
 export function validateParams<TOutput>(schema: ZodType<TOutput>): RequestHandler {
   return (request, response, next) => {

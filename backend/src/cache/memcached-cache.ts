@@ -1,5 +1,5 @@
 import memjs = require("memjs");
-import type { AppConfig } from "../config/env";
+import type { AppConfig } from "../config/env.js";
 
 export class MemcachedCache {
   private readonly client: ReturnType<typeof memjs.Client.create>;

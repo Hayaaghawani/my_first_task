@@ -1,5 +1,4 @@
-import type { CityOptionsQuery, ListingsQuery } from "../../schemas/listings.schema.js";
-import type { NormalizedListingFilters } from "../../schemas/listing-filters.schema.js";
+import type { CityOptionsQuery, ListingsQuery, NormalizedListingFilters } from "../../schemas/index.js";
 
 type CommonQuery = Pick<ListingsQuery, "countryCore" | "category">;
 

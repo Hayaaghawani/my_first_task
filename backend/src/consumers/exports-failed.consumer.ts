@@ -1,7 +1,7 @@
 import type { Channel, ConsumeMessage } from "amqplib";
-import type { ExportStore } from "../exports/export-store.js";
-import { exportIdSchema, exportMessageSchema, type ExportStatusRecord } from "../schemas/exports.schema.js";
-import { logWorkerFailure } from "../services/export-job-processor.js";
+import type { ExportStore } from "../exports/index.js";
+import { exportIdSchema, exportMessageSchema, type ExportStatusRecord } from "../schemas/index.js";
+import { logWorkerFailure } from "../services/index.js";
 
 export class ExportsFailedConsumer {
   constructor(private readonly store: Pick<ExportStore, "get" | "save">) {}

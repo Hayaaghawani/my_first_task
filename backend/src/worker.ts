@@ -1,14 +1,10 @@
 import "dotenv/config";
 import { MemcachedCache } from "./cache/memcached-cache.js";
 import { loadConfig } from "./config/env.js";
-import { ExportsFailedConsumer } from "./consumers/exports-failed.consumer.js";
-import { ExportsRunConsumer } from "./consumers/exports-run.consumer.js";
-import { ExportStore } from "./exports/export-store.js";
+import { ExportsFailedConsumer, ExportsRunConsumer } from "./consumers/index.js";
+import { ExportStore } from "./exports/index.js";
 import { connectRabbit } from "./rabbit.js";
-import { CsvExportService } from "./services/csv-export.service.js";
-import { ExportJobProcessor } from "./services/export-job-processor.js";
-import { SolrQueryBuilder } from "./services/solr/solr-query.builder.js";
-import { SolrService } from "./services/solr/solr.service.js";
+import { CsvExportService, ExportJobProcessor, SolrQueryBuilder, SolrService } from "./services/index.js";
 import { ExportWorkerRuntime } from "./worker-runtime.js";
 
 async function startWorker(): Promise<void> {
