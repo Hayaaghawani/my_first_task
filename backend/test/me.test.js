@@ -38,11 +38,11 @@ function makeApp(database) {
   const unused = (_req, res) => res.sendStatus(501);
   return createApp({
     config,
-    authController: { login: unused },
+    authController: { login: unused, refresh: unused, logout: unused },
     meController: new MeController(new MemberProfileService(database)),
     listingController: { getById: unused },
     listingsController: { search: unused, cities: unused },
-    exportsController: { create: unused, getStatus: unused, download: unused },
+    exportsController: { create: unused, getStatus: unused, download: unused, listAll: unused },
   });
 }
 

@@ -8,6 +8,7 @@ import { LOGIN_MEMBER, MEMBER_ROLES } from "../queries/auth.js";
 
 type MemberLoginRow = RowDataPacket & { id: number; M_passw: string };
 type MemberRoleRow = RowDataPacket & { item_name: string };
+type StoredRefreshToken = { memberId: number; expiresAt: number };
 
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -30,7 +31,7 @@ export function normalizePhoneNumber(value: string): string | null {
 export class AuthService {
   constructor(
     private readonly database: Pool,
-    private readonly cache: Pick<MemcachedCache, "set">,
+    private readonly cache: Pick<MemcachedCache, "delete" | "get" | "set">,
     private readonly jwtConfig: AppConfig["jwt"],
     private readonly passwordSalt: string,
   ) {}
@@ -48,8 +49,31 @@ export class AuthService {
 
     const [roleRows] = await this.database.execute<MemberRoleRow[]>(MEMBER_ROLES, [member.id]);
     const roles = [...new Set(["member", ...roleRows.map((row) => row.item_name)])];
+    return this.issueTokenPair(member.id, roles);
+  }
+
+  async refresh(input: { refreshToken: string }): Promise<LoginResult | null> {
+    const key = this.refreshTokenKey(input.refreshToken);
+    const stored = await this.cache.get<unknown>(key);
+    if (!isStoredRefreshToken(stored) || stored.expiresAt <= Date.now()) return null;
+
+    // DELETE is an atomic Memcached operation. Only the request that actually deletes
+    // the key may rotate it; concurrent requests that read it first lose this race.
+    const consumed = await this.cache.delete(key);
+    if (!consumed) return null;
+
+    const [roleRows] = await this.database.execute<MemberRoleRow[]>(MEMBER_ROLES, [stored.memberId]);
+    const roles = [...new Set(["member", ...roleRows.map((row) => row.item_name)])];
+    return this.issueTokenPair(stored.memberId, roles);
+  }
+
+  async logout(input: { refreshToken: string }): Promise<void> {
+    await this.cache.delete(this.refreshTokenKey(input.refreshToken));
+  }
+
+  private async issueTokenPair(memberId: number, roles: string[]): Promise<LoginResult> {
     const accessToken = jwt.sign(
-      { sub: String(member.id), roles },
+      { sub: String(memberId), roles },
       this.jwtConfig.secret,
       {
         algorithm: "HS256",
@@ -60,10 +84,10 @@ export class AuthService {
     );
 
     const refreshToken = randomBytes(32).toString("base64url");
-    const refreshTokenHash = createHash("sha256").update(refreshToken).digest("hex");
+    const expiresAt = Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000;
     await this.cache.set({
-      key: `auth:refresh:${refreshTokenHash}`,
-      value: { memberId: member.id },
+      key: this.refreshTokenKey(refreshToken),
+      value: { memberId, expiresAt },
       ttlSeconds: REFRESH_TOKEN_TTL_SECONDS,
     });
 
@@ -74,6 +98,19 @@ export class AuthService {
       refresh_token: refreshToken,
     };
   }
+
+  private refreshTokenKey(token: string): string {
+    const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
+    return `auth:refresh:${tokenHash}`;
+  }
+}
+
+function isStoredRefreshToken(value: unknown): value is StoredRefreshToken {
+  return typeof value === "object" && value !== null
+    && "memberId" in value && typeof value.memberId === "number"
+    && Number.isSafeInteger(value.memberId) && value.memberId > 0
+    && "expiresAt" in value && typeof value.expiresAt === "number"
+    && Number.isSafeInteger(value.expiresAt);
 }
 
 export async function verifyPassword(plain: string, stored: string, salt: string): Promise<boolean> {

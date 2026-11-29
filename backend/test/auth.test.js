@@ -21,6 +21,22 @@ function md5SaltedPassword(password) {
   return createHash('md5').update(passwordSalt + password, 'utf8').digest('hex');
 }
 
+function makeRefreshCache(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    values,
+    async get(key) {
+      return values.has(key) ? structuredClone(values.get(key)) : null;
+    },
+    async set({ key, value }) { values.set(key, structuredClone(value)); },
+    async delete(key) { return values.delete(key); },
+  };
+}
+
+function refreshKey(token) {
+  return `auth:refresh:${createHash('sha256').update(token, 'utf8').digest('hex')}`;
+}
+
 function buildApp(authController) {
   const config = loadConfig({
     SOLR_URL: 'http://solr.test/solr',
@@ -40,7 +56,7 @@ function buildApp(authController) {
     meController: { getProfile: unused() },
     listingController: { getById: unused() },
     listingsController: { search: unused(), cities: unused() },
-    exportsController: { create: unused(), getStatus: unused(), download: unused() },
+    exportsController: { create: unused(), getStatus: unused(), download: unused(), listAll: unused() },
   });
 }
 
@@ -90,6 +106,87 @@ test('login queries OpenSooq and verifies the salted MD5 input against bcrypt', 
   });
   assert.deepEqual(Object.keys(decoded).sort(), ['aud', 'exp', 'iat', 'iss', 'roles', 'sub']);
   assert.deepEqual(decoded.roles, ['member', 'admin', 'reports']);
+});
+
+test('POST /auth/refresh rotates a refresh token and uses current database roles', async () => {
+  const oldToken = 'refresh-token-for-test';
+  const cache = makeRefreshCache({
+    [refreshKey(oldToken)]: { memberId: 42, expiresAt: Date.now() + 60_000 },
+  });
+  const calls = [];
+  const database = {
+    async execute(sql, values) {
+      calls.push({ sql, values });
+      assert.equal(sql, MEMBER_ROLES);
+      return [[{ item_name: 'admin' }]];
+    },
+  };
+  const app = buildApp(new AuthController(new AuthService(database, cache, jwtConfig, passwordSalt)));
+
+  const response = await request(app).post('/auth/refresh').send({ refresh_token: oldToken });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.token_type, 'Bearer');
+  assert.equal(response.body.expires_in, 900);
+  assert.equal(Buffer.from(response.body.refresh_token, 'base64url').length, 32);
+  assert.equal(cache.values.has(refreshKey(oldToken)), false);
+  const rotatedRefreshRecord = cache.values.get(refreshKey(response.body.refresh_token));
+  assert.equal(rotatedRefreshRecord.memberId, 42);
+  assert.ok(rotatedRefreshRecord.expiresAt > Date.now());
+  assert.ok(rotatedRefreshRecord.expiresAt <= Date.now() + 7 * 24 * 60 * 60 * 1000);
+  assert.equal(cache.values.has(`auth:refresh:${response.body.refresh_token}`), false);
+  const access = jwt.verify(response.body.access_token, jwtConfig.secret, {
+    issuer: jwtConfig.issuer,
+    audience: jwtConfig.audience,
+  });
+  assert.deepEqual(access.roles, ['member', 'admin']);
+  assert.deepEqual(calls, [{ sql: MEMBER_ROLES, values: [42] }]);
+
+  const reuse = await request(app).post('/auth/refresh').send({ refresh_token: oldToken });
+  assert.equal(reuse.status, 401);
+  assert.deepEqual(reuse.body, { error: 'invalid_refresh_token' });
+});
+
+test('expired refresh tokens are rejected and logout revokes a token with a 204 response', async () => {
+  const expiredToken = 'expired-token';
+  const logoutToken = 'logout-token';
+  const cache = makeRefreshCache({
+    [refreshKey(expiredToken)]: { memberId: 42, expiresAt: Date.now() - 1 },
+    [refreshKey(logoutToken)]: { memberId: 42, expiresAt: Date.now() + 60_000 },
+  });
+  let roleQueries = 0;
+  const service = new AuthService({
+    execute: async () => { roleQueries += 1; return [[]]; },
+  }, cache, jwtConfig, passwordSalt);
+  const app = buildApp(new AuthController(service));
+
+  const expired = await request(app).post('/auth/refresh').send({ refresh_token: expiredToken });
+  assert.equal(expired.status, 401);
+  assert.deepEqual(expired.body, { error: 'invalid_refresh_token' });
+  assert.equal(roleQueries, 0);
+
+  const logout = await request(app).post('/auth/logout').send({ refresh_token: logoutToken });
+  assert.equal(logout.status, 204);
+  assert.equal(cache.values.has(refreshKey(logoutToken)), false);
+  const afterLogout = await request(app).post('/auth/refresh').send({ refresh_token: logoutToken });
+  assert.equal(afterLogout.status, 401);
+});
+
+test('concurrent refresh requests can consume a token only once', async () => {
+  const oldToken = 'concurrent-refresh-token';
+  const cache = makeRefreshCache({
+    [refreshKey(oldToken)]: { memberId: 42, expiresAt: Date.now() + 60_000 },
+  });
+  let roleQueries = 0;
+  const app = buildApp(new AuthController(new AuthService({
+    execute: async () => { roleQueries += 1; return [[]]; },
+  }, cache, jwtConfig, passwordSalt)));
+
+  const responses = await Promise.all([
+    request(app).post('/auth/refresh').send({ refresh_token: oldToken }),
+    request(app).post('/auth/refresh').send({ refresh_token: oldToken }),
+  ]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 401]);
+  assert.equal(roleQueries, 1);
 });
 
 test('invalid phone input does not query the database', async () => {
