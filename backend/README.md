@@ -25,6 +25,7 @@ cp .env.example .env
 | `DB_USER` | Read-only MySQL username | Required |
 | `DB_PASSWORD` | MySQL password | Empty |
 | `DB_NAME` | Database name | Required |
+| `OS_PASSWORD_SALT` | Existing OpenSooq password salt used before MD5 | Required |
 | `MEMCACHED_HOST` | Memcached hostname | `localhost` |
 | `MEMCACHED_PORT` | Memcached port | `11211` |
 | `PORT` | HTTP port for the API | `3001` |
@@ -32,8 +33,33 @@ cp .env.example .env
 | `SOLR_URL` | Base Solr URL, up to but not including the collection/core name | Required |
 | `SOLR_TIMEOUT_MS` | Maximum time to wait for Solr | `3000` |
 | `RABBITMQ_URL` | RabbitMQ connection used by the API and export worker | `amqp://localhost:5672` |
+| `JWT_SECRET` | Hexadecimal key used to sign access tokens (at least 64 characters) | Required |
+| `JWT_ISSUER` | Issuer claim for access tokens | Required |
+| `JWT_AUDIENCE` | Audience claim for access tokens | Required |
 
 Keep `.env` private; do not commit database credentials. Use a database account that has only `SELECT` permission.
+Keep `OS_PASSWORD_SALT` private and set it in the environment. Do not commit its value.
+Replace the example `JWT_SECRET` with a random key, for example `openssl rand -hex 32`.
+
+### Member login
+
+`POST /auth/login` accepts a verified member phone number and password. The phone may contain Arabic or English digits, spaces, dashes, brackets, and a leading `+` or `00`. The service normalizes it before lookup. Successful login returns a 15-minute Bearer access token and the member's roles. Failed attempts return the same generic `401` response.
+
+OpenSooq password checks compute the lowercase MD5 hex digest of `OS_PASSWORD_SALT + password`, then compare that digest with the bcrypt value in `members.M_passw`. PHP `$2y$` hashes are normalized for bcryptjs. A legacy 32-character lowercase MD5 value is compared directly using a timing-safe comparison. Any password writer must produce this same format.
+
+```bash
+curl -i -X POST http://localhost:3001/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"phone":"+962 79 123 4567","password":"your-password"}'
+```
+
+For a failed login, use a phone/password pair that does not match a verified member; it returns the same generic response:
+
+```bash
+curl -i -X POST http://localhost:3001/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"phone":"962791234567","password":"wrong-password"}'
+```
 
 ## Install and run locally
 

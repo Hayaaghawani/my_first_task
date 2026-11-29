@@ -2,12 +2,13 @@ import "dotenv/config";
 import { createApp } from "./app.js";
 import { MemcachedCache } from "./cache/memcached-cache.js";
 import { loadConfig } from "./config/env.js";
-import { ExportsController, ListingController, ListingsController } from "./controllers/index.js";
+import { AuthController, ExportsController, ListingController, ListingsController } from "./controllers/index.js";
 import { createDatabase } from "./db/database.js";
 import { ExportStore } from "./exports/index.js";
 import { connectRabbit } from "./rabbit.js";
 import {
   ExportService,
+  AuthService,
   ListingService,
   ListingsService,
   SolrQueryBuilder,
@@ -36,6 +37,7 @@ async function startServer(): Promise<void> {
     });
     const app = createApp({
       config,
+      authController: new AuthController(new AuthService(database, cache, config.jwt, config.osPasswordSalt)),
       listingController: new ListingController(listingService),
       listingsController: new ListingsController(listingsService),
       exportsController: new ExportsController(exportService),

@@ -1,8 +1,9 @@
 import express from "express";
 import type { AppConfig } from "./config/env.js";
-import { ExportsController, ListingController, ListingsController } from "./controllers/index.js";
+import { AuthController, ExportsController, ListingController, ListingsController } from "./controllers/index.js";
 import { errorHandler, notFoundHandler } from "./middleware/index.js";
 import {
+  createAuthRouter,
   createExportsRouter,
   createListingRouter,
   createListingsRouter,
@@ -13,6 +14,7 @@ type AppDependencies = {
   listingController: ListingController;
   listingsController: ListingsController;
   exportsController: ExportsController;
+  authController: AuthController;
 };
 
 export function createApp(dependencies: AppDependencies) {
@@ -35,6 +37,7 @@ export function createApp(dependencies: AppDependencies) {
   });
 
   app.use(express.json({ limit: "32kb" }));
+  app.use("/auth", createAuthRouter(dependencies.authController));
   app.use("/api/listing", createListingRouter(dependencies.listingController));
   app.use("/listings", createListingsRouter(dependencies.listingsController));
   app.use("/exports", createExportsRouter(dependencies.exportsController));
