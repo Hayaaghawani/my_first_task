@@ -7,24 +7,35 @@ export class ExportsController {
 
   readonly create: RequestHandler = async (request, response) => {
     const filters = response.locals.validatedBody as ExportRequestFilters;
-    const { id } = await this.exportService.create({ filters });
+    const memberId = request.user?.id;
+    if (memberId === undefined) throw new Error("Authenticated export request is missing a user.");
+    const { id } = await this.exportService.create({ filters, memberId });
     response.status(202).json({
       id,
       status_url: `${request.baseUrl}/${id}`,
     });
   };
 
-  readonly getStatus: RequestHandler = async (_request, response) => {
+  readonly getStatus: RequestHandler = async (request, response) => {
     const id = response.locals.validatedParams as string;
-    const status = await this.exportService.getStatus({ id });
+    const memberId = request.user?.id;
+    if (memberId === undefined) throw new Error("Authenticated export request is missing a user.");
+    const status = await this.exportService.getStatus({ id, memberId });
     response.status(200).json(status);
   };
 
-  readonly download: RequestHandler = async (_request, response, next) => {
+  readonly download: RequestHandler = async (request, response, next) => {
     const id = response.locals.validatedParams as string;
-    const file = await this.exportService.getDownload({ id });
+    const memberId = request.user?.id;
+    if (memberId === undefined) throw new Error("Authenticated export request is missing a user.");
+    const file = await this.exportService.getDownload({ id, memberId });
     response.download(file.path, file.fileName, (error) => {
       if (error) next(error);
     });
+  };
+
+  readonly listAll: RequestHandler = async (_request, response) => {
+    const exports = await this.exportService.listAll();
+    response.status(200).json({ exports });
   };
 }

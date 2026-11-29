@@ -70,6 +70,22 @@ export class MemcachedCache {
     });
   }
 
+  increment(key: string): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.client.increment(key, 1, { initial: 0, expires: 0 }, (error, success, value) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        if (!success || value === null) {
+          reject(new Error("Memcached could not increment the export index."));
+          return;
+        }
+        resolve(value);
+      });
+    });
+  }
+
   close(): void {
     this.client.close();
   }

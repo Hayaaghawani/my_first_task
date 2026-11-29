@@ -20,6 +20,12 @@ declare module "memjs" {
       key: string,
       callback: (error: Error | null, deleted: boolean | null) => void,
     ): void;
+    increment(
+      key: string,
+      amount: number,
+      options: { initial: number; expires: number },
+      callback: (error: Error | null, success: boolean | null, value: number | null) => void,
+    ): void;
     close(): void;
   };
 

@@ -4,6 +4,7 @@ import { AuthController, ExportsController, ListingController, ListingsControlle
 import { errorHandler, notFoundHandler } from "./middleware/index.js";
 import {
   createAuthRouter,
+  createAdminRouter,
   createExportsRouter,
   createListingRouter,
   createListingsRouter,
@@ -43,7 +44,8 @@ export function createApp(dependencies: AppDependencies) {
   app.use("/me", createMeRouter(dependencies.meController, dependencies.config.jwt));
   app.use("/api/listing", createListingRouter(dependencies.listingController));
   app.use("/listings", createListingsRouter(dependencies.listingsController));
-  app.use("/exports", createExportsRouter(dependencies.exportsController));
+  app.use("/exports", createExportsRouter(dependencies.exportsController, dependencies.config.jwt));
+  app.use("/admin", createAdminRouter(dependencies.exportsController, dependencies.config.jwt));
   app.use(notFoundHandler);
   app.use(errorHandler);
   return app;

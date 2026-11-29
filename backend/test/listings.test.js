@@ -187,7 +187,7 @@ test('export creation waits for publisher confirm before returning the accepted 
     },
   };
   const service = new ExportService({ store, publisher, exportsDirectory: '/tmp/exports' });
-  const creation = service.create({ filters });
+  const creation = service.create({ filters, memberId: '42' });
 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(confirmRequested, true);
@@ -196,6 +196,7 @@ test('export creation waits for publisher confirm before returning the accepted 
   const message = JSON.parse(publishCall[2].toString('utf8'));
   assert.equal(message.id, [...savedRecords.keys()][0]);
   assert.deepEqual(message.filters, filters);
+  assert.equal(message.member_id, '42');
 
   let returned = false;
   creation.then(() => { returned = true; });
@@ -284,6 +285,11 @@ test('export status storage uses a namespaced cache and reserves duplicate keys 
     async delete(key) {
       return values.delete(key);
     },
+    async increment(key) {
+      const value = (values.get(key) ?? 0) + 1;
+      values.set(key, value);
+      return value;
+    },
   };
   const store = new ExportStore(cache);
   const filterKey = createExportFilterKey(filters);
@@ -362,7 +368,7 @@ test('export controller returns 202 and builds the status URL from its mounted p
   const response = createResponse();
   response.locals.validatedBody = { country: 'jo', category: 'CarsForSale' };
 
-  await controller.create({ baseUrl: '/exports' }, response, (error) => { throw error; });
+  await controller.create({ baseUrl: '/exports', user: { id: '42', roles: ['member'] } }, response, (error) => { throw error; });
 
   assert.equal(response.statusCode, 202);
   assert.deepEqual(response.body, {
@@ -373,7 +379,7 @@ test('export controller returns 202 and builds the status URL from its mounted p
 
 test('export status endpoint maps every stored state to the public response', async () => {
   const id = '5222bf90-4e7f-48ec-bd3f-a69d15990cd8';
-  const base = { id, filterKey: 'a'.repeat(64), createdAt: new Date().toISOString() };
+  const base = { id, filterKey: 'a'.repeat(64), createdAt: new Date().toISOString(), member_id: '42' };
   const cases = [
     [{ ...base, status: 'waiting', attempts: 0 }, { id, status: 'waiting' }],
     [{ ...base, status: 'active', attempts: 1, progress: 45, rowsWritten: 500 },
@@ -390,7 +396,7 @@ test('export status endpoint maps every stored state to the public response', as
       publisher: {},
       exportsDirectory: '/tmp/exports',
     });
-    assert.deepEqual(await service.getStatus({ id }), expected);
+    assert.deepEqual(await service.getStatus({ id, memberId: '42' }), expected);
   }
 });
 
@@ -427,8 +433,9 @@ test('file endpoint allows only completed exports and sends the CSV as an attach
   await writeFile(filePath, 'id,title\r\n1,Car\r\n', 'utf8');
 
   try {
-    const waiting = {
+  const waiting = {
       id,
+    member_id: '42',
       filterKey: 'a'.repeat(64),
       createdAt: new Date().toISOString(),
       status: 'waiting',
@@ -439,7 +446,7 @@ test('file endpoint allows only completed exports and sends the CSV as an attach
       publisher: {},
       exportsDirectory: directory,
     });
-    await assert.rejects(waitingService.getDownload({ id }), (error) => {
+    await assert.rejects(waitingService.getDownload({ id, memberId: '42' }), (error) => {
       assert.equal(error.status, 409);
       assert.equal(error.code, ErrorCode.EXPORT_NOT_READY);
       return true;
@@ -464,7 +471,7 @@ test('file endpoint allows only completed exports and sends the CSV as an attach
       callback();
       return response;
     };
-    await controller.download({}, response, (error) => { throw error; });
+    await controller.download({ user: { id: '42', roles: ['member'] } }, response, (error) => { throw error; });
     assert.deepEqual(response.sentFile, { path: filePath, name: fileName });
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -700,6 +707,7 @@ test('export job processor saves progress and completes only after CSV generatio
   const message = exportMessageSchema.parse({
     id,
     filters: { country: 'jo', category: 'CarsForSale' },
+    member_id: '42',
   });
   const saved = [];
   let writeCalls = 0;
@@ -720,6 +728,7 @@ test('export job processor saves progress and completes only after CSV generatio
 
   assert.equal(await processor.process({ message, attempt: 1, signal }), 'completed');
   assert.deepEqual(saved.map((record) => record.status), ['active', 'active', 'completed']);
+  assert.deepEqual(saved.map((record) => record.member_id), ['42', '42', '42']);
   assert.equal(saved[1].progress, 50);
   assert.equal(saved[2].rowCount, 2);
 
@@ -812,6 +821,7 @@ test('failed consumer records the stored error before acknowledging', async () =
   const filters = exportRequestSchema.parse({ country: 'jo', category: 'CarsForSale' });
   const activeRecord = {
     id,
+    member_id: '42',
     filterKey: createExportFilterKey(filters),
     createdAt: new Date().toISOString(),
     status: 'active',
@@ -832,6 +842,7 @@ test('failed consumer records the stored error before acknowledging', async () =
     channel,
   });
   assert.equal(savedRecord.status, 'failed');
+  assert.equal(savedRecord.member_id, '42');
   assert.equal(savedRecord.attempts, 3);
   assert.equal(savedRecord.lastError, activeRecord.lastError);
   assert.equal(channel.acknowledgements.length, 1);

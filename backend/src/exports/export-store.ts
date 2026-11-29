@@ -7,6 +7,9 @@ import {
 
 const EXPORT_STATUS_PREFIX = "exports:status:"; // Prefix for keys storing export status records in the cache
 const EXPORT_FILTER_PREFIX = "exports:filter:"; // Prefix for keys storing filter keys associated with export status records in the cache
+const EXPORT_INDEX_COUNTER = "exports:index:counter";
+const EXPORT_INDEX_PREFIX = "exports:index:item:";
+const EXPORT_INDEXED_PREFIX = "exports:indexed:";
 const NO_EXPIRATION = 0;
 
 export class ExportStore {
@@ -24,18 +27,26 @@ export class ExportStore {
       ttlSeconds: NO_EXPIRATION, //bad practise to use no expiration for cache entries, but in this case, we want to ensure that the export status is always available until it is explicitly removed or updated.
     });
 
+    let filterReserved = false;
     try {
       const reserved = await this.cache.add({ //try to reserve the filter key for this export
         key: this.filterKey(validRecord.filterKey),
         value: validRecord.id,
         ttlSeconds: NO_EXPIRATION,
       });
-      if (reserved) return true;
+      if (reserved) {
+        filterReserved = true;
+        await this.addToIndex(validRecord.id);
+        return true;
+      }
 
       await this.cache.delete(statusKey);
       return false;
     } catch (error) {
       await this.cache.delete(statusKey).catch(() => false);
+      if (filterReserved) {
+        await this.cache.delete(this.filterKey(validRecord.filterKey)).catch(() => false);
+      }
       throw error;
     }
   }
@@ -47,6 +58,7 @@ export class ExportStore {
       value: validRecord,
       ttlSeconds: NO_EXPIRATION,
     });
+    await this.addToIndex(validRecord.id);
 
     if (validRecord.status !== "failed") {
       await this.cache.add({
@@ -75,6 +87,18 @@ export class ExportStore {
     return result.data;
   }
 
+  async listAll(): Promise<ExportStatusRecord[]> {
+    const count = await this.cache.get<number>(EXPORT_INDEX_COUNTER);
+    if (count === null || !Number.isSafeInteger(count) || count < 0) return [];
+
+    const ids = await Promise.all(Array.from({ length: count }, (_, index) =>
+      this.cache.get<unknown>(`${EXPORT_INDEX_PREFIX}${index + 1}`)));
+    const uniqueIds = [...new Set(ids.filter((id): id is string =>
+      typeof id === "string" && exportIdSchema.safeParse(id).success))];
+    const records = await Promise.all(uniqueIds.map((id) => this.get(id)));
+    return records.filter((record): record is ExportStatusRecord => record !== null);
+  }
+
   async findExportByFilterKey(filterKey: string): Promise<ExportStatusRecord | null> {
     const id = await this.cache.get<unknown>(this.filterKey(filterKey));
     if (typeof id !== "string" || !exportIdSchema.safeParse(id).success) return null;
@@ -97,5 +121,22 @@ export class ExportStore {
 
   private filterKey(filterKey: string): string {
     return `${EXPORT_FILTER_PREFIX}${filterKey}`;
+  }
+
+  private async addToIndex(id: string): Promise<void> {
+    const markerKey = `${EXPORT_INDEXED_PREFIX}${id}`;
+    const reserved = await this.cache.add({ key: markerKey, value: true, ttlSeconds: NO_EXPIRATION });
+    if (!reserved) return;
+    try {
+      const index = await this.cache.increment(EXPORT_INDEX_COUNTER);
+      await this.cache.set({
+        key: `${EXPORT_INDEX_PREFIX}${index}`,
+        value: id,
+        ttlSeconds: NO_EXPIRATION,
+      });
+    } catch (error) {
+      await this.cache.delete(markerKey).catch(() => false);
+      throw error;
+    }
   }
 }

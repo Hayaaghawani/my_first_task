@@ -16,7 +16,7 @@ import {
 
 type ExportServiceDependencies = {
   store: Pick<ExportStore,
-    "clearDuplicateLookup" | "createWaiting" | "findExportByFilterKey" | "get" | "save">;
+    "clearDuplicateLookup" | "createWaiting" | "findExportByFilterKey" | "get" | "listAll" | "save">;
   publisher: Pick<ConfirmChannel, "publish" | "waitForConfirms">;
   exportsDirectory: string;
 };
@@ -39,16 +39,17 @@ export class ExportService {
     this.exportsDirectory = dependencies.exportsDirectory;
   }
 
-  create(input: { filters: ExportRequestFilters }): Promise<{ id: string }> {
-    const filterKey = createExportFilterKey(input.filters);
+  create(input: { filters: ExportRequestFilters; memberId: string }): Promise<{ id: string }> {
+    const filterKey = createExportFilterKey(input.filters, input.memberId);
     return this.withFilterLock(filterKey, () => this.createLocked({
       filters: input.filters,
       filterKey,
+      memberId: input.memberId,
     }));
   }
 
-  async getStatus(input: { id: string }): Promise<ExportStatusResponse> {
-    const record = await this.readRecord(input.id);
+  async getStatus(input: { id: string; memberId: string }): Promise<ExportStatusResponse> {
+    const record = await this.readOwnedRecord(input.id, input.memberId);
     switch (record.status) {
       case "waiting":
         return { id: record.id, status: record.status };
@@ -61,8 +62,8 @@ export class ExportService {
     }
   }
 
-  async getDownload(input: { id: string }): Promise<{ path: string; fileName: string }> {
-    const record = await this.readRecord(input.id);
+  async getDownload(input: { id: string; memberId: string }): Promise<{ path: string; fileName: string }> {
+    const record = await this.readOwnedRecord(input.id, input.memberId);
     if (record.status !== "completed") {
       throw new AppError({
         status: 409,
@@ -88,6 +89,21 @@ export class ExportService {
     }
 
     return { path: filePath, fileName };
+  }
+
+  async listAll(): Promise<Array<ExportStatusResponse & { member_id: string | null }>> {
+    let records: ExportStatusRecord[];
+    try {
+      records = await this.store.listAll();
+    } catch (cause) {
+      throw new AppError({
+        status: 503,
+        code: ErrorCode.EXPORT_STORE_UNAVAILABLE,
+        publicMessage: "Export status is temporarily unavailable. Please try again.",
+        cause,
+      });
+    }
+    return records.map((record) => ({ ...this.toStatusResponse(record), member_id: record.member_id ?? null }));
   }
 
   private async readRecord(id: string): Promise<ExportStatusRecord> {
@@ -124,9 +140,31 @@ export class ExportService {
     return record;
   }
 
+  private async readOwnedRecord(id: string, memberId: string): Promise<ExportStatusRecord> {
+    const record = await this.readRecord(id);
+    if (record.member_id !== memberId) {
+      throw new AppError({
+        status: 404,
+        code: ErrorCode.EXPORT_NOT_FOUND,
+        publicMessage: "We couldn't find an export with that ID.",
+      });
+    }
+    return record;
+  }
+
+  private toStatusResponse(record: ExportStatusRecord): ExportStatusResponse {
+    switch (record.status) {
+      case "waiting": return { id: record.id, status: record.status };
+      case "active": return { id: record.id, status: record.status, progress: record.progress };
+      case "completed": return { id: record.id, status: record.status, row_count: record.rowCount };
+      case "failed": return { id: record.id, status: record.status, error: record.lastError };
+    }
+  }
+
   private async createLocked(input: {
     filters: ExportRequestFilters;
     filterKey: string;
+    memberId: string;
   }): Promise<{ id: string }> {
     try {
       const existing = await this.store.findExportByFilterKey(input.filterKey);
@@ -139,6 +177,7 @@ export class ExportService {
         status: "waiting" as const,
         filterKey: input.filterKey,
         createdAt: new Date().toISOString(),
+        member_id: input.memberId,
         attempts: 0 as const,
       };
 
@@ -155,7 +194,7 @@ export class ExportService {
         this.publisher.publish(
           "exports",
           "run",
-          Buffer.from(JSON.stringify({ id: record.id, filters: input.filters })),
+          Buffer.from(JSON.stringify({ id: record.id, filters: input.filters, member_id: input.memberId })),
           { persistent: true, contentType: "application/json" },
         );
         await this.publisher.waitForConfirms(); //confirmation doesn't guarantee the job will be processed, but it does confirm that the message was successfully sent to the queue.

@@ -28,6 +28,7 @@ export class ExportsFailedConsumer {
         id: record.id,
         filterKey: record.filterKey,
         createdAt: record.createdAt,
+        ...(record.member_id === undefined ? {} : { member_id: record.member_id }),
         status: "failed",
         attempts,
         lastError,

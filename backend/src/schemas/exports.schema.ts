@@ -6,6 +6,7 @@ export const exportRequestSchema = listingFiltersInputSchema;
 export const exportMessageSchema = z.object({
   id: z.uuid(),
   filters: listingFiltersInputSchema,
+  member_id: z.string().regex(/^[1-9]\d*$/).optional(),
 });
 
 export const exportIdSchema = z.uuid();
@@ -17,6 +18,7 @@ const exportStatusFields = {
   id: exportIdSchema,
   filterKey: z.string().regex(/^[a-f0-9]{64}$/),
   createdAt: z.iso.datetime(),
+  member_id: z.string().regex(/^[1-9]\d*$/).optional(),
 };
 
 export const exportStatusRecordSchema = z.discriminatedUnion("status", [

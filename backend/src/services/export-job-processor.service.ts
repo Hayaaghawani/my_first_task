@@ -32,8 +32,11 @@ export class ExportJobProcessor {
 
     const statusFields = {
       id: message.id,
-      filterKey: existing?.filterKey ?? createExportFilterKey(message.filters),
+      filterKey: existing?.filterKey ?? createExportFilterKey(message.filters, message.member_id),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
+      ...(existing?.member_id ?? message.member_id
+        ? { member_id: existing?.member_id ?? message.member_id }
+        : {}),
     };
     let lastProgress = 0;
     let lastRowsWritten = 0;
@@ -68,9 +71,8 @@ export class ExportJobProcessor {
       });
 
       await this.store.save({
+        ...statusFields,
         id: message.id,
-        filterKey: statusFields.filterKey,
-        createdAt: statusFields.createdAt,
         status: "completed",
         attempts,
         rowCount,
