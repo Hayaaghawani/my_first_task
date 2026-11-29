@@ -34,6 +34,10 @@ const validEnvironment = {
   DB_HOST: 'localhost',
   DB_USER: 'test-user',
   DB_NAME: 'test-db',
+  OS_PASSWORD_SALT: 'test-open-sooq-salt',
+  JWT_SECRET: 'a'.repeat(64),
+  JWT_ISSUER: 'listings-service',
+  JWT_AUDIENCE: 'listings-api',
 };
 
 function createListingsQuery(overrides = {}) {
@@ -99,8 +103,10 @@ test('loads and validates application configuration once', () => {
   assert.equal(config.port, 3001);
   assert.equal(config.solrTimeoutMs, 3000);
   assert.equal(config.solrUrl, 'http://solr.test/solr');
+  assert.equal(config.osPasswordSalt, 'test-open-sooq-salt');
   assert.throws(() => loadConfig({ ...validEnvironment, SOLR_URL: 'file:///tmp/solr' }));
   assert.throws(() => loadConfig({ ...validEnvironment, SOLR_TIMEOUT_MS: '0' }));
+  assert.throws(() => loadConfig({ ...validEnvironment, OS_PASSWORD_SALT: '' }));
 });
 
 test('validates query fields, applies defaults, and rejects unsafe years', () => {

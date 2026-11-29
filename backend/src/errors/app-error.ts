@@ -1,5 +1,6 @@
 export const ErrorCode = {
   INVALID_INPUT: "INVALID_INPUT",
+  FORBIDDEN: "FORBIDDEN",
   NOT_FOUND: "NOT_FOUND",
   LISTING_NOT_FOUND: "LISTING_NOT_FOUND",
   SOLR_ERROR: "SOLR_ERROR",
@@ -16,7 +17,7 @@ export const ErrorCode = {
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
 
 type AppErrorOptions = {
-  status: 400 | 404 | 409 | 500 | 502 | 503 | 504;
+  status: 400 | 403 | 404 | 409 | 500 | 502 | 503 | 504;
   code: ErrorCode;
   publicMessage: string;
   field?: string;
