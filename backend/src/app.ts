@@ -1,12 +1,13 @@
 import express from "express";
 import type { AppConfig } from "./config/env.js";
-import { AuthController, ExportsController, ListingController, ListingsController } from "./controllers/index.js";
+import { AuthController, ExportsController, ListingController, ListingsController, MeController } from "./controllers/index.js";
 import { errorHandler, notFoundHandler } from "./middleware/index.js";
 import {
   createAuthRouter,
   createExportsRouter,
   createListingRouter,
   createListingsRouter,
+  createMeRouter,
 } from "./routes/index.js";
 
 type AppDependencies = {
@@ -15,6 +16,7 @@ type AppDependencies = {
   listingsController: ListingsController;
   exportsController: ExportsController;
   authController: AuthController;
+  meController: MeController;
 };
 
 export function createApp(dependencies: AppDependencies) {
@@ -26,7 +28,7 @@ export function createApp(dependencies: AppDependencies) {
       response.set("Access-Control-Allow-Origin", dependencies.config.frontendOrigin);
       response.set("Vary", "Origin");
       response.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      response.set("Access-Control-Allow-Headers", "Content-Type");
+      response.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
     }
 
     if (request.method === "OPTIONS") {
@@ -38,6 +40,7 @@ export function createApp(dependencies: AppDependencies) {
 
   app.use(express.json({ limit: "32kb" }));
   app.use("/auth", createAuthRouter(dependencies.authController));
+  app.use("/me", createMeRouter(dependencies.meController, dependencies.config.jwt));
   app.use("/api/listing", createListingRouter(dependencies.listingController));
   app.use("/listings", createListingsRouter(dependencies.listingsController));
   app.use("/exports", createExportsRouter(dependencies.exportsController));

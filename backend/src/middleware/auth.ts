@@ -33,6 +33,7 @@ export function requireAuth(jwtConfig: AppConfig["jwt"]): RequestHandler {
   return (request, response, next) => {
     const authorization = request.get("Authorization");
     const match = authorization?.match(/^Bearer\s+(\S+)$/i);
+    
     const token = match?.[1];
     if (token === undefined) {
       rejectInvalidToken(response);

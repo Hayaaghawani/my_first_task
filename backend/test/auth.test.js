@@ -37,6 +37,7 @@ function buildApp(authController) {
   return createApp({
     config,
     authController,
+    meController: { getProfile: unused() },
     listingController: { getById: unused() },
     listingsController: { search: unused(), cities: unused() },
     exportsController: { create: unused(), getStatus: unused(), download: unused() },

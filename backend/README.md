@@ -45,6 +45,8 @@ Replace the example `JWT_SECRET` with a random key, for example `openssl rand -h
 
 `POST /auth/login` accepts a verified member phone number and password. The phone may contain Arabic or English digits, spaces, dashes, brackets, and a leading `+` or `00`. The service normalizes it before lookup. Successful login returns a 15-minute Bearer access token and the member's roles. Failed attempts return the same generic `401` response.
 
+`GET /me` requires a Bearer access token and returns the authenticated member's profile from the configured OpenSooq database. The profile response excludes password hashes and account-management fields.
+
 OpenSooq password checks compute the lowercase MD5 hex digest of `OS_PASSWORD_SALT + password`, then compare that digest with the bcrypt value in `members.M_passw`. PHP `$2y$` hashes are normalized for bcryptjs. A legacy 32-character lowercase MD5 value is compared directly using a timing-safe comparison. Any password writer must produce this same format.
 
 ```bash
