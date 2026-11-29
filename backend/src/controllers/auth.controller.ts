@@ -1,5 +1,5 @@
 import type { RequestHandler } from "express";
-import { AuthService } from "../services/index.js";
+import { AuthService, LOGIN_RATE_LIMITED } from "../services/index.js";
 
 const INVALID_CREDENTIALS = { error: "invalid_credentials" } as const;
 
@@ -7,18 +7,32 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   readonly login: RequestHandler = async (request, response) => {
-    const { phone, password } = request.body ?? {};
-    if (typeof phone !== "string" || typeof password !== "string" || password.length === 0) {
-      response.status(401).json(INVALID_CREDENTIALS);
-      return;
-    }
+    try {
+      const { phone, password } = request.body ?? {};
+      const ip = request.ip || request.socket.remoteAddress || "unknown";
+      if (typeof phone !== "string" || typeof password !== "string" || password.length === 0) {
+        const result = await this.authService.recordFailedLogin(ip);
+        if (result === LOGIN_RATE_LIMITED) {
+          response.status(429).json({ error: "too_many_attempts" });
+          return;
+        }
+        response.status(401).json(INVALID_CREDENTIALS);
+        return;
+      }
 
-    const result = await this.authService.login({ phone, password });
-    if (result === null) {
+      const result = await this.authService.login({ phone, password, ip });
+      if (result === LOGIN_RATE_LIMITED) {
+        response.status(429).json({ error: "too_many_attempts" });
+        return;
+      }
+      if (result === null) {
+        response.status(401).json(INVALID_CREDENTIALS);
+        return;
+      }
+      response.status(200).json(result);
+    } catch {
       response.status(401).json(INVALID_CREDENTIALS);
-      return;
     }
-    response.status(200).json(result);
   };
 
   readonly refresh: RequestHandler = async (request, response) => {

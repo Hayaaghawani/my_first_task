@@ -70,15 +70,15 @@ export class MemcachedCache {
     });
   }
 
-  increment(key: string): Promise<number> {
+  increment(key: string, ttlSeconds = 0): Promise<number> {
     return new Promise((resolve, reject) => {
-      this.client.increment(key, 1, { initial: 0, expires: 0 }, (error, success, value) => {
+      this.client.increment(key, 1, { initial: 1, expires: ttlSeconds }, (error, success, value) => {
         if (error) {
           reject(error);
           return;
         }
         if (!success || value === null) {
-          reject(new Error("Memcached could not increment the export index."));
+          reject(new Error("Memcached could not increment a counter."));
           return;
         }
         resolve(value);

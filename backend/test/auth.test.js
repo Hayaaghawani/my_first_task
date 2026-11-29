@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const express = require('express');
 const { createHash } = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -7,6 +8,8 @@ const request = require('supertest');
 const { createApp } = require('../dist/app');
 const { AuthController } = require('../dist/controllers');
 const { loadConfig } = require('../dist/config/env');
+const { AppError, ErrorCode } = require('../dist/errors/app-error');
+const { errorHandler } = require('../dist/middleware/error-handler');
 const { LOGIN_MEMBER, MEMBER_ROLES } = require('../dist/queries/auth');
 const { AuthService, normalizePhoneNumber } = require('../dist/services');
 
@@ -23,13 +26,21 @@ function md5SaltedPassword(password) {
 
 function makeRefreshCache(initial = {}) {
   const values = new Map(Object.entries(initial));
+  const increments = [];
   return {
     values,
+    increments,
     async get(key) {
       return values.has(key) ? structuredClone(values.get(key)) : null;
     },
     async set({ key, value }) { values.set(key, structuredClone(value)); },
     async delete(key) { return values.delete(key); },
+    async increment(key, ttlSeconds) {
+      increments.push({ key, ttlSeconds });
+      const value = (values.get(key) ?? 0) + 1;
+      values.set(key, value);
+      return value;
+    },
   };
 }
 
@@ -62,6 +73,7 @@ function buildApp(authController) {
 
 test('normalizes phone numbers to English digits and validates their length', () => {
   assert.equal(normalizePhoneNumber('+٩٦٢ (٧٩) ١٢٣-٤٥٦٧'), '962791234567');
+  assert.equal(normalizePhoneNumber('+۹۶۲ (۷۹) ۱۲۳-۴۵۶۷'), '962791234567');
   assert.equal(normalizePhoneNumber('٠٠٩٦٢ ٧٩١٢٣٤٥٦٧'), '962791234567');
   assert.equal(normalizePhoneNumber('1234567'), null);
   assert.equal(normalizePhoneNumber('1234567890123456'), null);
@@ -79,7 +91,12 @@ test('login queries OpenSooq and verifies the salted MD5 input against bcrypt', 
       throw new Error('Unexpected SQL');
     },
   };
-  const cache = { async set(input) { cacheWrites.push(input); } };
+  const cache = {
+    async get() { return null; },
+    async set(input) { cacheWrites.push(input); },
+    async delete() { return false; },
+    async increment() { return 1; },
+  };
 
   const app = buildApp(new AuthController(new AuthService(database, cache, jwtConfig, passwordSalt)));
   const response = await request(app).post('/auth/login')
@@ -97,6 +114,7 @@ test('login queries OpenSooq and verifies the salted MD5 input against bcrypt', 
   assert.equal(cacheWrites[0].key, `auth:refresh:${tokenHash}`);
   assert.equal(cacheWrites[0].ttlSeconds, 604800);
   assert.deepEqual(calls.map((call) => call.sql), [LOGIN_MEMBER, MEMBER_ROLES]);
+  assert.ok(calls.every((call) => /^\s*SELECT\b/i.test(call.sql)));
   assert.deepEqual(calls[0].values, ['962791234567']);
   assert.deepEqual(calls[1].values, [42]);
   assert.match(LOGIN_MEMBER, /LIMIT 2/);
@@ -189,15 +207,127 @@ test('concurrent refresh requests can consume a token only once', async () => {
   assert.equal(roleQueries, 1);
 });
 
+test('sixth failed login from an IP is rate limited for fifteen minutes', async () => {
+  const cache = makeRefreshCache();
+  let databaseCalls = 0;
+  const database = {
+    async execute(sql) {
+      databaseCalls += 1;
+      assert.equal(sql, LOGIN_MEMBER);
+      return [[]];
+    },
+  };
+  const app = buildApp(new AuthController(new AuthService(database, cache, jwtConfig, passwordSalt)));
+  const malformed = await request(app).post('/auth/login').send({});
+  assert.equal(malformed.status, 401);
+  assert.deepEqual(malformed.body, { error: 'invalid_credentials' });
+  const responses = [];
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    responses.push(await request(app).post('/auth/login')
+      .send({ phone: '962791234567', password: 'wrong' }));
+  }
+  assert.ok(responses.every((response) => response.status === 401
+    && JSON.stringify(response.body) === JSON.stringify({ error: 'invalid_credentials' })));
+
+  const sixth = await request(app).post('/auth/login')
+    .send({ phone: '962791234567', password: 'wrong' });
+  assert.equal(sixth.status, 429);
+  assert.deepEqual(sixth.body, { error: 'too_many_attempts' });
+  assert.equal(databaseCalls, 4);
+  assert.equal(cache.increments.length, 5);
+  assert.ok(cache.increments.every((entry) => entry.ttlSeconds === 900));
+  assert.ok([...cache.values.keys()].every((key) => !key.includes('127.0.0.1')));
+});
+
+test('login failure counters are isolated by client IP without storing raw IPs', async () => {
+  const cache = makeRefreshCache();
+  const service = new AuthService({
+    execute: async () => { throw new Error('invalid phone should not query'); },
+  }, cache, jwtConfig, passwordSalt);
+  await service.login({ phone: 'invalid', password: 'x', ip: '192.0.2.10' });
+  await service.login({ phone: 'invalid', password: 'x', ip: '192.0.2.11' });
+  assert.equal(cache.values.size, 2);
+  assert.notEqual(...cache.values.keys());
+  assert.ok([...cache.values.keys()].every((key) => !key.includes('192.0.2.')));
+});
+
+test('startup rejects invalid JWT secrets and missing database configuration', () => {
+  const valid = {
+    SOLR_URL: 'http://solr.test/solr',
+    RABBITMQ_URL: 'amqp://localhost:5672',
+    DB_HOST: 'localhost',
+    DB_USER: 'read-only-user',
+    DB_NAME: 'opensooq_main',
+    OS_PASSWORD_SALT: passwordSalt,
+    JWT_SECRET: jwtConfig.secret,
+    JWT_ISSUER: jwtConfig.issuer,
+    JWT_AUDIENCE: jwtConfig.audience,
+  };
+  assert.doesNotThrow(() => loadConfig(valid));
+  assert.throws(() => loadConfig({ ...valid, JWT_SECRET: 'short' }));
+  assert.throws(() => loadConfig({ ...valid, JWT_SECRET: 'g'.repeat(64) }));
+  assert.throws(() => loadConfig({ ...valid, DB_NAME: '' }));
+});
+
+test('Memcached login failure counter uses an atomic increment with a 900-second initial TTL', async () => {
+  const memjs = require('memjs');
+  const originalCreate = memjs.Client.create;
+  let call;
+  memjs.Client.create = () => ({
+    increment(key, amount, options, callback) {
+      call = { key, amount, options };
+      callback(null, true, 1);
+    },
+    close() {},
+  });
+  try {
+    const { MemcachedCache } = require('../dist/cache/memcached-cache');
+    const cache = new MemcachedCache({ host: 'localhost', port: 11211 });
+    assert.equal(await cache.increment('auth:login-failures:test', 900), 1);
+    assert.deepEqual(call, {
+      key: 'auth:login-failures:test',
+      amount: 1,
+      options: { initial: 1, expires: 900 },
+    });
+    cache.close();
+  } finally {
+    memjs.Client.create = originalCreate;
+  }
+});
+
+test('error logs omit request values and underlying sensitive error details', async () => {
+  const app = express();
+  app.get('/failure', (_request, _response, next) => next(new AppError({
+    status: 500,
+    code: ErrorCode.INTERNAL,
+    publicMessage: 'Something went wrong',
+    cause: new Error('password=secret refresh_token=private-hash'),
+  })));
+  app.use(errorHandler);
+  const logged = [];
+  const originalError = console.error;
+  console.error = (...values) => logged.push(values.join(' '));
+  try {
+    const response = await request(app).get('/failure?phone=962791234567&token=private-token');
+    assert.equal(response.status, 500);
+  } finally {
+    console.error = originalError;
+  }
+  const output = logged.join('\n');
+  for (const secret of ['962791234567', 'private-token', 'private-hash', 'secret']) {
+    assert.equal(output.includes(secret), false);
+  }
+});
+
 test('invalid phone input does not query the database', async () => {
   let queryCount = 0;
   const service = new AuthService(
     { execute: async () => { queryCount += 1; return [[]]; } },
-    { set: async () => {} },
+    makeRefreshCache(),
     jwtConfig,
     passwordSalt,
   );
-  assert.equal(await service.login({ phone: '1234567', password: 'anything' }), null);
+  assert.equal(await service.login({ phone: '1234567', password: 'anything', ip: '127.0.0.1' }), null);
   assert.equal(queryCount, 0);
 });
 
@@ -213,7 +343,7 @@ test('wrong password and unknown phone return the same generic login error', asy
       throw new Error('Unexpected SQL');
     },
   };
-  const app = buildApp(new AuthController(new AuthService(database, { set: async () => {} }, jwtConfig, passwordSalt)));
+  const app = buildApp(new AuthController(new AuthService(database, makeRefreshCache(), jwtConfig, passwordSalt)));
   const wrongPassword = await request(app).post('/auth/login').send({ phone: '962791234567', password: 'wrong' });
   const unknownPhone = await request(app).post('/auth/login').send({ phone: '962791234568', password: 'wrong' });
   assert.equal(wrongPassword.status, 401);
@@ -222,25 +352,23 @@ test('wrong password and unknown phone return the same generic login error', asy
   assert.deepEqual(unknownPhone.body, { error: 'invalid_credentials' });
 });
 
-test('login dependency failures are reported as server errors, not invalid credentials', async () => {
+test('login dependency failures still return the generic login failure response', async () => {
   const database = {
     execute: async () => { throw new Error('database unavailable'); },
   };
-  const app = buildApp(new AuthController(new AuthService(database, { set: async () => {} }, jwtConfig, passwordSalt)));
+  const app = buildApp(new AuthController(new AuthService(database, makeRefreshCache(), jwtConfig, passwordSalt)));
   const response = await request(app).post('/auth/login')
     .send({ phone: '962791234567', password: 'correct horse' });
 
-  assert.equal(response.status, 500);
-  assert.deepEqual(response.body, {
-    error: { code: 'INTERNAL', message: 'Something went wrong' },
-  });
+  assert.equal(response.status, 401);
+  assert.deepEqual(response.body, { error: 'invalid_credentials' });
 });
 
 test('zero or multiple matching member rows are rejected', async () => {
   for (const rows of [[], [{ id: 1, M_passw: 'unused' }, { id: 2, M_passw: 'unused' }]]) {
     const database = { execute: async () => [rows] };
-    const service = new AuthService(database, { set: async () => {} }, jwtConfig, passwordSalt);
-    assert.equal(await service.login({ phone: '962791234567', password: 'password' }), null);
+    const service = new AuthService(database, makeRefreshCache(), jwtConfig, passwordSalt);
+    assert.equal(await service.login({ phone: '962791234567', password: 'password', ip: '127.0.0.1' }), null);
   }
 });
 

@@ -11,6 +11,12 @@ type MemberRoleRow = RowDataPacket & { item_name: string };
 type StoredRefreshToken = { memberId: number; expiresAt: number };
 
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+const LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60;
+const MAX_LOGIN_FAILURES = 5;
+const LOGIN_FAILURE_PREFIX = "auth:login-failures:";
+
+export const LOGIN_RATE_LIMITED = "rate_limited" as const;
+export type LoginAttemptResult = LoginResult | null | typeof LOGIN_RATE_LIMITED;
 
 export type LoginResult = {
   access_token: string;
@@ -31,25 +37,35 @@ export function normalizePhoneNumber(value: string): string | null {
 export class AuthService {
   constructor(
     private readonly database: Pool,
-    private readonly cache: Pick<MemcachedCache, "delete" | "get" | "set">,
+    private readonly cache: Pick<MemcachedCache, "delete" | "get" | "increment" | "set">,
     private readonly jwtConfig: AppConfig["jwt"],
     private readonly passwordSalt: string,
   ) {}
 
-  async login(input: { phone: string; password: string }): Promise<LoginResult | null> {
+  async login(input: { phone: string; password: string; ip: string }): Promise<LoginAttemptResult> {
+    const failureKey = this.loginFailureKey(input.ip);
+    if (await this.getLoginFailureCount(failureKey) >= MAX_LOGIN_FAILURES) return LOGIN_RATE_LIMITED;
+
     const phone = normalizePhoneNumber(input.phone);
-    if (phone === null) return null;
+    if (phone === null) return this.recordLoginFailure(failureKey);
 
     const [members] = await this.database.execute<MemberLoginRow[]>(LOGIN_MEMBER, [phone]);
-    if (members.length !== 1) return null;
+    if (members.length !== 1) return this.recordLoginFailure(failureKey);
     const member = members[0];
     if (member === undefined || !(await verifyPassword(input.password, member.M_passw, this.passwordSalt))) {
-      return null;
+      return this.recordLoginFailure(failureKey);
     }
 
     const [roleRows] = await this.database.execute<MemberRoleRow[]>(MEMBER_ROLES, [member.id]);
     const roles = [...new Set(["member", ...roleRows.map((row) => row.item_name)])];
+    await this.cache.delete(failureKey);
     return this.issueTokenPair(member.id, roles);
+  }
+
+  async recordFailedLogin(ip: string): Promise<typeof LOGIN_RATE_LIMITED | null> {
+    const key = this.loginFailureKey(ip);
+    if (await this.getLoginFailureCount(key) >= MAX_LOGIN_FAILURES) return LOGIN_RATE_LIMITED;
+    return this.recordLoginFailure(key);
   }
 
   async refresh(input: { refreshToken: string }): Promise<LoginResult | null> {
@@ -102,6 +118,21 @@ export class AuthService {
   private refreshTokenKey(token: string): string {
     const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
     return `auth:refresh:${tokenHash}`;
+  }
+
+  private loginFailureKey(ip: string): string {
+    const ipHash = createHash("sha256").update(ip, "utf8").digest("hex");
+    return `${LOGIN_FAILURE_PREFIX}${ipHash}`;
+  }
+
+  private async getLoginFailureCount(key: string): Promise<number> {
+    const count = await this.cache.get<unknown>(key);
+    return typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : 0;
+  }
+
+  private async recordLoginFailure(key: string): Promise<typeof LOGIN_RATE_LIMITED | null> {
+    const count = await this.cache.increment(key, LOGIN_FAILURE_WINDOW_SECONDS);
+    return count > MAX_LOGIN_FAILURES ? LOGIN_RATE_LIMITED : null;
   }
 }
 

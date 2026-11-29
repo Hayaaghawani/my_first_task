@@ -38,8 +38,8 @@ async function startWorker(): Promise<void> {
       void (async () => {
         try {
           await runtime?.shutdown();
-        } catch (error) {
-          console.error("Worker shutdown failed.", error);
+        } catch {
+          console.error("Worker shutdown failed.");
           process.exitCode = 1;
         } finally {
           cache.close();
@@ -61,7 +61,7 @@ async function startWorker(): Promise<void> {
   }
 }
 
-void startWorker().catch((error: unknown) => {
-  console.error("Export worker failed to start.", error);
+void startWorker().catch(() => {
+  console.error("Export worker failed to start. Check the worker configuration and dependencies.");
   process.exitCode = 1;
 });

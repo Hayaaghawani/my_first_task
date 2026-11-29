@@ -41,27 +41,38 @@ Keep `.env` private; do not commit database credentials. Use a database account 
 Keep `OS_PASSWORD_SALT` private and set it in the environment. Do not commit its value.
 Replace the example `JWT_SECRET` with a random key, for example `openssl rand -hex 32`.
 
-### Member login
+### Authentication endpoints
 
-`POST /auth/login` accepts a verified member phone number and password. The phone may contain Arabic or English digits, spaces, dashes, brackets, and a leading `+` or `00`. The service normalizes it before lookup. Successful login returns a 15-minute Bearer access token and the member's roles. Failed attempts return the same generic `401` response.
+`POST /auth/login` accepts a verified member phone number and password. Phone normalization accepts Arabic or English digits, spaces, dashes, brackets, and a leading `+` or `00`. A successful response contains a 15-minute access token and a seven-day refresh token. Login failures return the same generic `401` response. Login allows five failed attempts per IP in a Memcached fixed window that expires 15 minutes after the first failure; the next attempt receives `429`. A successful login clears that IP's failure counter. The counter key contains a SHA-256 hash of the IP rather than the raw IP. Behind a reverse proxy, configure Express to trust only the actual proxy hops so `request.ip` identifies clients correctly; the app does not enable proxy trust by default.
 
-`GET /me` requires a Bearer access token and returns the authenticated member's profile from the configured OpenSooq database. The profile response excludes password hashes and account-management fields.
+The fixed-window limiter can allow bursts on both sides of a window boundary. Use a rolling-window limiter if the policy must strictly cap every rolling 15-minute interval.
 
 OpenSooq password checks compute the lowercase MD5 hex digest of `OS_PASSWORD_SALT + password`, then compare that digest with the bcrypt value in `members.M_passw`. PHP `$2y$` hashes are normalized for bcryptjs. A legacy 32-character lowercase MD5 value is compared directly using a timing-safe comparison. Any password writer must produce this same format.
 
 ```bash
+# Login
 curl -i -X POST http://localhost:3001/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"phone":"+962 79 123 4567","password":"your-password"}'
-```
 
-For a failed login, use a phone/password pair that does not match a verified member; it returns the same generic response:
-
-```bash
-curl -i -X POST http://localhost:3001/auth/login \
+# Refresh: use the refresh_token returned by login; save both newly returned tokens
+curl -i -X POST http://localhost:3001/auth/refresh \
   -H 'Content-Type: application/json' \
-  -d '{"phone":"962791234567","password":"wrong-password"}'
+  -d '{"refresh_token":"<refresh-token>"}'
+
+# Logout: revokes the refresh token and returns 204 with no response body
+curl -i -X POST http://localhost:3001/auth/logout \
+  -H 'Content-Type: application/json' \
+  -d '{"refresh_token":"<refresh-token>"}'
+
+# Authenticated member profile
+curl -i http://localhost:3001/me \
+  -H 'Authorization: Bearer <access-token>'
 ```
+
+The access JWT is stateless. Logout revokes only the supplied refresh token; an already-issued access token remains valid until its 15-minute expiration. The service stores only the SHA-256 hash of each refresh token in Memcached. Refresh rotation consumes the old entry with Memcached's atomic delete result, so concurrent refresh requests cannot both rotate the same entry. Missing entries (including revoked, expired, evicted, or lost after a Memcached restart) are rejected; clients must log in again. Memcached is not durable, so it cannot provide persistent token records across cache loss.
+
+Invalid or expired refresh tokens return `401` with `{ "error": "invalid_refresh_token" }`. Login throttling returns `429` with `{ "error": "too_many_attempts" }`. Authentication failures return `401` with `{ "error": "invalid_token" }` and `WWW-Authenticate: Bearer`.
 
 ## Install and run locally
 
@@ -92,17 +103,34 @@ The API and worker load the same `.env` file and need the same `RABBITMQ_URL`, `
 
 ### Asynchronous CSV exports
 
-`POST /exports` accepts a JSON body using the same country, category, and filter parameters as `GET /listings`. For example:
+`POST /exports` requires a Bearer access token and accepts a JSON body using the same country, category, and filter parameters as `GET /listings`. For example:
 
 ```bash
 curl -i -X POST http://localhost:3001/exports \
+  -H 'Authorization: Bearer <access-token>' \
   -H 'Content-Type: application/json' \
   -d '{"country":"jo","category":"CarsForSale","year_from":"2018"}'
 ```
 
-The API returns `202` with an `id` and `status_url`. It first records a waiting status and reserves the normalized filter key in Memcached, then publishes a persistent job and waits for the RabbitMQ publisher confirm. Requests with the same filters while the export is waiting or active return the existing ID.
+The API returns `202` with an `id` and `status_url`. It first records a waiting status and reserves the normalized filter key in Memcached, then publishes a persistent job and waits for the RabbitMQ publisher confirm. Duplicate filters are scoped to the authenticated member. The export's `member_id` is retained through worker status updates.
 
-Poll the returned status URL with `GET /exports/:id`. The response is `waiting`, `active` with a progress percentage, `completed` with `row_count`, or `failed` with a safe error message. `GET /exports/:id/file` downloads the CSV after completion. It returns `409` while the export is in progress and `404` for an unknown ID or missing completed file.
+Poll the returned status URL and download the file using the same member's token. Only the owner can retrieve status or download the file; another member receives `404`.
+
+```bash
+# Status
+curl -i http://localhost:3001/exports/<export-id> \
+  -H 'Authorization: Bearer <access-token>'
+
+# Download after the status becomes completed
+curl -i -o export.csv http://localhost:3001/exports/<export-id>/file \
+  -H 'Authorization: Bearer <access-token>'
+
+# Admin-only list of exports (includes member_id)
+curl -i http://localhost:3001/admin/exports \
+  -H 'Authorization: Bearer <admin-access-token>'
+```
+
+The status response is `waiting`, `active` with a progress percentage, `completed` with `row_count`, or `failed` with a safe error message. File retrieval returns `409` while processing and `404` for an unknown ID or missing completed file. `/admin/exports` requires the `admin` role; a signed-in non-admin gets `403`.
 
 The worker pages Solr with 500 rows per request and caps an export at 10,000 rows. It writes files under `data/exports/` using a temporary file and renames the file only after completion. The worker consumes two run messages concurrently. Solr failures are retried by the configured quorum queue; malformed requests and permanent row-limit failures go directly to `exports.failed`. RabbitMQ management is available at `http://localhost:15672` with the default local `guest` / `guest` credentials.
 
@@ -118,7 +146,7 @@ The controller calls `ListingsService`, which asks its injected `ListingsGateway
 
 The `/listings/cities` route follows the same path and uses Solr's city facet to populate the localized city dropdown. Only the city filter and returned city name use language-specific fields: `city_name_s` for Arabic and `city_name_en_s` for English. For `/api/listing/:id`, validation and HTTP handling use the same route/controller/error structure while `ListingService` keeps the existing parameterized SQL and cache behavior.
 
-Failures are thrown as `AppError` or converted to a generic internal error by `middleware/error-handler.ts`. That middleware is the only place that logs request failures and writes error responses; the technical cause stays in logs and the user receives a stable code, safe message, and optional field.
+Failures are thrown as `AppError` or converted to a generic internal error by `middleware/error-handler.ts`. That middleware logs only the HTTP status, safe error code, and method; it omits request URLs, request values, and raw error causes so credentials and tokens cannot leak through these logs.
 
 ### Solr listings endpoint
 
@@ -129,6 +157,14 @@ GET http://localhost:3001/listings?country=jo&category=CarsForSale&page=1&per_pa
 ```
 
 `country` and `category` are required. The country code maps to a Solr core in [`src/config/countries.ts`](./src/config/countries.ts); currently `jo` maps to `country12`. `category` accepts letters, numbers, underscores, and hyphens. `page` defaults to `1`, `per_page` defaults to `20` and must be between `1` and `50`, and `lang` defaults to `ar` (`ar` or `en` are supported). `sort_by` accepts `record_posted_time_i` (the default) or `post_id`; `sort_order` accepts `asc` or `desc` (the default is `desc`). Sorting by posting time uses `post_id` as a unique tie-breaker in the same direction, so the selected direction also affects listings with matching timestamps. An optional `title` query parameter filters `title_t` by the entered phrase; it is limited to 200 characters and escaped before being sent to Solr. `has_images`, `has_reels`, `has_videos`, and `premium` are optional boolean toggles. Each accepts `true`, `false`, `1`, or `0` and defaults to `false`.
+
+```bash
+# Public search: no access token required
+curl -i 'http://localhost:3001/listings?country=jo&category=CarsForSale&page=1&per_page=20&lang=en'
+
+# Public city options: no access token required
+curl -i 'http://localhost:3001/listings/cities?country=jo&category=CarsForSale&lang=en'
+```
 
 The request selects the country core and filters by the requested `tag_2_reporting_name_s`, `duplicate_i:0`, and `record_expiration_time_i` greater than or equal to the current Unix time. If `title` is supplied, the request adds a quoted, escaped `title_t` phrase filter. Toggle filters select listings with images, recent reels, recent videos, and premium status respectively. Reel and video freshness ranges use Unix seconds for the previous 24 hours. Results sort by the requested field and direction. When sorting by posting time, `post_id` is a unique tie-breaker in the same direction. The API's `meta.total` is Solr's `response.numFound` for the same filtered request. A page beyond `total_pages` returns HTTP 200 with an empty `items` array.
 
@@ -193,4 +229,4 @@ Run the unit and route tests with:
 npm test
 ```
 
-The tests cover configuration and query validation, Solr URL filters and localized city fields, CSV mapping and paging, export status transitions, message acknowledgement and retry decisions, shutdown cancellation, empty results, Solr status classification, and central error response formatting. RabbitMQ timing and broker redelivery still need to be checked with the management UI.
+Supertest tests cover login success and generic failures, phone normalization, rate limiting, JWT validation and role checks, export ownership and admin authorization, refresh rotation and reuse rejection, logout, and logging safety. The suite also covers configuration, Solr filters, CSV generation, worker status transitions and central error responses. Tests use fake database/cache dependencies; login against the live development database and Memcached expiry/eviction behavior still need an environment-level check. RabbitMQ timing and broker redelivery should be checked with the management UI.

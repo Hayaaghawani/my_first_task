@@ -47,15 +47,11 @@ function errorBody(error: AppError): ErrorBody {
   return body;
 }
 
-function logError(input: { error: AppError; method: string; url: string }): void {
-  const { error, method, url } = input;
-  const field = error.field === undefined ? "" : ` field=${error.field}`;
-  const line = `${error.status} ${error.code}${field} ${method} ${url}`;
+function logError(input: { error: AppError; method: string }): void {
+  const { error, method } = input;
+  const line = `${error.status} ${error.code} ${method}`;
   const write = error.status >= 500 ? console.error : console.warn;
-  write(`${line}\n${error.stack ?? error.message}`);
-  if (error.cause !== undefined) {
-    write("Cause:", error.cause);
-  }
+  write(line);
 }
 
 export const errorHandler: ErrorRequestHandler = (err, request, response, next) => {
@@ -65,6 +61,6 @@ export const errorHandler: ErrorRequestHandler = (err, request, response, next) 
   }
 
   const error = toAppError(err);
-  logError({ error, method: request.method, url: request.originalUrl });
+  logError({ error, method: request.method });
   response.status(error.status).json({ error: errorBody(error) });
 };
