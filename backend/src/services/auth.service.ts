@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import type { MemcachedCache } from "../cache/memcached-cache.js";
 import type { AppConfig } from "../config/env.js";
-import { LOGIN_MEMBER, MEMBER_ROLES } from "../queries/auth.js";
+import { LOGIN_MEMBER, MEMBER_ACTIVE, MEMBER_ROLES } from "../queries/auth.js";
 
 type MemberLoginRow = RowDataPacket & { id: number; M_passw: string };
 type MemberRoleRow = RowDataPacket & { item_name: string };
@@ -77,6 +77,9 @@ export class AuthService {
     // the key may rotate it; concurrent requests that read it first lose this race.
     const consumed = await this.cache.delete(key);
     if (!consumed) return null;
+
+    const [activeMembers] = await this.database.execute<RowDataPacket[]>(MEMBER_ACTIVE, [stored.memberId]);
+    if (activeMembers.length !== 1) return null;
 
     const [roleRows] = await this.database.execute<MemberRoleRow[]>(MEMBER_ROLES, [stored.memberId]);
     const roles = [...new Set(["member", ...roleRows.map((row) => row.item_name)])];

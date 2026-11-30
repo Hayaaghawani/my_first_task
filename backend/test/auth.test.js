@@ -10,7 +10,7 @@ const { AuthController } = require('../dist/controllers');
 const { loadConfig } = require('../dist/config/env');
 const { AppError, ErrorCode } = require('../dist/errors/app-error');
 const { errorHandler } = require('../dist/middleware/error-handler');
-const { LOGIN_MEMBER, MEMBER_ROLES } = require('../dist/queries/auth');
+const { LOGIN_MEMBER, MEMBER_ACTIVE, MEMBER_ROLES } = require('../dist/queries/auth');
 const { AuthService, normalizePhoneNumber } = require('../dist/services');
 
 const jwtConfig = {
@@ -135,8 +135,9 @@ test('POST /auth/refresh rotates a refresh token and uses current database roles
   const database = {
     async execute(sql, values) {
       calls.push({ sql, values });
-      assert.equal(sql, MEMBER_ROLES);
-      return [[{ item_name: 'admin' }]];
+      if (sql === MEMBER_ACTIVE) return [[{ id: 42 }]];
+      if (sql === MEMBER_ROLES) return [[{ item_name: 'admin' }]];
+      throw new Error('Unexpected SQL');
     },
   };
   const app = buildApp(new AuthController(new AuthService(database, cache, jwtConfig, passwordSalt)));
@@ -157,11 +158,37 @@ test('POST /auth/refresh rotates a refresh token and uses current database roles
     audience: jwtConfig.audience,
   });
   assert.deepEqual(access.roles, ['member', 'admin']);
-  assert.deepEqual(calls, [{ sql: MEMBER_ROLES, values: [42] }]);
+  assert.deepEqual(calls, [
+    { sql: MEMBER_ACTIVE, values: [42] },
+    { sql: MEMBER_ROLES, values: [42] },
+  ]);
 
   const reuse = await request(app).post('/auth/refresh').send({ refresh_token: oldToken });
   assert.equal(reuse.status, 401);
   assert.deepEqual(reuse.body, { error: 'invalid_refresh_token' });
+});
+
+test('refresh rejects and consumes a token for an inactive member', async () => {
+  const oldToken = 'inactive-member-refresh-token';
+  const cache = makeRefreshCache({
+    [refreshKey(oldToken)]: { memberId: 42, expiresAt: Date.now() + 60_000 },
+  });
+  const calls = [];
+  const database = {
+    async execute(sql, values) {
+      calls.push({ sql, values });
+      assert.equal(sql, MEMBER_ACTIVE);
+      return [[]];
+    },
+  };
+  const app = buildApp(new AuthController(new AuthService(database, cache, jwtConfig, passwordSalt)));
+
+  const response = await request(app).post('/auth/refresh').send({ refresh_token: oldToken });
+
+  assert.equal(response.status, 401);
+  assert.deepEqual(response.body, { error: 'invalid_refresh_token' });
+  assert.equal(cache.values.has(refreshKey(oldToken)), false);
+  assert.deepEqual(calls, [{ sql: MEMBER_ACTIVE, values: [42] }]);
 });
 
 test('expired refresh tokens are rejected and logout revokes a token with a 204 response', async () => {
@@ -196,7 +223,14 @@ test('concurrent refresh requests can consume a token only once', async () => {
   });
   let roleQueries = 0;
   const app = buildApp(new AuthController(new AuthService({
-    execute: async () => { roleQueries += 1; return [[]]; },
+    async execute(sql) {
+      if (sql === MEMBER_ACTIVE) return [[{ id: 42 }]];
+      if (sql === MEMBER_ROLES) {
+        roleQueries += 1;
+        return [[]];
+      }
+      throw new Error('Unexpected SQL');
+    },
   }, cache, jwtConfig, passwordSalt)));
 
   const responses = await Promise.all([

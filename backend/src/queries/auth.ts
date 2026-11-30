@@ -10,6 +10,13 @@ WHERE v.mobile_number = ?
 LIMIT 2
 `;
 
+export const MEMBER_ACTIVE = `
+SELECT id
+FROM members
+WHERE id = ? AND active = 1
+LIMIT 1
+`;
+
 export const MEMBER_ROLES = `
   SELECT a.item_name
   FROM cm_user u
