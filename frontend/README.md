@@ -28,6 +28,8 @@ Open the URL Vite prints (usually `http://localhost:5173`). The app has separate
 
 - `/search-listing?id=289115914` looks up one listing through MySQL. The `id` parameter is optional until you search.
 - `/listings?country=jo&category=CarsForSale&page=1&per_page=20&lang=ar&sort_by=record_posted_time_i&sort_order=desc&title=Toyota&city=Amman&year_from=2018&year_to=2024&price_from=5000&price_to=20000&has_images=true&has_reels=false&has_videos=false&premium=false` browses Solr listings. Search filters (including title, a localized city name, year/price ranges, and image/reel/video/premium toggles), language, sorting, and pagination live in the URL, so refreshing or sharing the URL keeps the same search. Country is fixed to `jo`; use the language selector in the page header for Arabic or English city names.
+- `/login.html` signs in with a phone number and password. Successful login stores both tokens in `sessionStorage` and opens `/my-listings.html`.
+- `/my-listings.html` shows the signed-in member's listings with pagination. If the access token expires, it attempts one refresh and retries; if refresh fails, it clears the session and returns to login. Logging out revokes the refresh token and clears the local session.
 
 Sorting is selected from one dropdown that combines the sort field and direction (for example, newest first or listing ID low-to-high). The URL and API continue to store `sort_by` and `sort_order` separately.
 
@@ -42,4 +44,4 @@ npm run build
 npm run preview
 ```
 
-The production build is written to `dist/`. Configure the web server to serve `index.html` for the `/search-listing` and `/listings` paths (SPA history fallback), and proxy API requests to the backend or set `VITE_API_URL` to a backend origin that permits the deployed frontend origin. Because Vite embeds environment values at build time, set `VITE_API_URL` before running `npm run build`.
+The production build is written to `dist/`. Configure the web server to serve `index.html` for the `/search-listing` and `/listings` paths (SPA history fallback), serve the generated `/login.html` and `/my-listings.html` entries directly, and proxy API requests to the backend or set `VITE_API_URL` to a backend origin that permits the deployed frontend origin. Because Vite embeds environment values at build time, set `VITE_API_URL` before running `npm run build`.

@@ -156,6 +156,95 @@ h1 {
   padding: 24px;
 }
 
+.auth-form {
+  display: grid;
+  gap: 18px;
+}
+
+.auth-form label {
+  display: grid;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.auth-form input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid #cbd4da;
+  border-radius: 10px;
+  color: inherit;
+  background: #fff;
+}
+
+.auth-error {
+  margin: 0;
+  color: #912d2d;
+}
+
+.member-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.member-header h1 {
+  margin-bottom: 10px;
+}
+
+.secondary-button {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--color-border);
+  color: var(--color-brand-dark);
+  background: #fff;
+}
+
+.secondary-button:hover:not(:disabled) {
+  color: #fff;
+}
+
+.member-listings-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.member-listings-panel > .error-message,
+.member-listings-panel > .loading-state,
+.member-listings-panel > .empty-results {
+  margin: 20px;
+}
+
+.member-listings-table th,
+.member-listings-table td {
+  padding: 16px 18px;
+}
+
+.member-listings-table td {
+  overflow-wrap: anywhere;
+}
+
+.member-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 18px 16px;
+}
+
+.member-pagination .pagination {
+  margin: 0;
+  gap: 12px;
+}
+
+.pagination-button:disabled {
+  color: #7d8991;
+  background: #e4e9ec;
+  cursor: default;
+}
+
 .search-label {
   display: block;
   margin-bottom: 10px;
@@ -545,6 +634,10 @@ td {
     padding: 20px;
   }
 
+  .member-listings-panel {
+    padding: 0;
+  }
+
   .browse-form.search-panel {
     padding: 18px;
   }
@@ -578,6 +671,20 @@ td {
 
   .listing-price {
     text-align: left;
+  }
+
+  .member-header {
+    align-items: center;
+  }
+
+  .member-pagination {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .member-pagination .pagination {
+    width: 100%;
+    justify-content: space-between;
   }
 }
 

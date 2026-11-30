@@ -1,6 +1,6 @@
 # OpenSooq listing lookup
 
-This project is a small, read-only listing application. The Express backend reads an individual listing from MySQL (caching successful responses in Memcached for one hour) and provides a paginated `/listings` endpoint backed by Solr; the React frontend has separate pages to search by ID or browse Solr results. Search filters and the listing ID are stored in the URL query string for refresh and sharing.
+This project is a listing application. The Express backend reads an individual listing from MySQL (caching successful responses in Memcached for one hour), provides a paginated `/listings` endpoint backed by Solr, and exposes authentication-protected member listings. The React frontend supports ID lookup, Solr browsing, and member sign-in and listing management.
 
 ## Project structure
 
