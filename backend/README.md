@@ -68,7 +68,13 @@ curl -i -X POST http://localhost:3001/auth/logout \
 # Authenticated member profile
 curl -i http://localhost:3001/me \
   -H 'Authorization: Bearer <access-token>'
+
+# The authenticated member's newest listings (20 per page)
+curl -i 'http://localhost:3001/me/listings?page=1' \
+  -H 'Authorization: Bearer <access-token>'
 ```
+
+`GET /me/listings?page=1` requires a Bearer access token. It uses the member ID from the token to query the configured Solr `country12` core, returns 20 newest listings per page, and requests only the approved listing fields.
 
 The access JWT is stateless. Logout revokes only the supplied refresh token; an already-issued access token remains valid until its 15-minute expiration. The service stores only the SHA-256 hash of each refresh token in Memcached. Refresh rotation consumes the old entry with Memcached's atomic delete result, so concurrent refresh requests cannot both rotate the same entry. Missing entries (including revoked, expired, evicted, or lost after a Memcached restart) are rejected; clients must log in again. Memcached is not durable, so it cannot provide persistent token records across cache loss.
 

@@ -1,9 +1,13 @@
 import type { RequestHandler } from "express";
 import { AppError, ErrorCode } from "../errors/app-error.js";
-import { MemberProfileService } from "../services/index.js";
+import type { MemberListingsQuery } from "../schemas/index.js";
+import { ListingsService, MemberProfileService } from "../services/index.js";
 
 export class MeController {
-  constructor(private readonly memberProfileService: MemberProfileService) {}
+  constructor(
+    private readonly memberProfileService: MemberProfileService,
+    private readonly listingsService: ListingsService,
+  ) {}
 
   readonly getProfile: RequestHandler = async (request, response) => {
     const memberId = request.user?.id;
@@ -22,5 +26,17 @@ export class MeController {
     }
 
     response.status(200).json(profile);
+  };
+
+  readonly getListings: RequestHandler = async (request, response) => {
+    const memberId = request.user?.id;
+    if (memberId === undefined) {
+      response.set("WWW-Authenticate", "Bearer");
+      response.status(401).json({ error: "invalid_token" });
+      return;
+    }
+    const query = response.locals.validatedQuery as MemberListingsQuery;
+    const result = await this.listingsService.searchMemberListings({ memberId, page: query.page });
+    response.status(200).json(result);
   };
 }

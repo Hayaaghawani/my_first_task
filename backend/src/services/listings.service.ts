@@ -2,6 +2,8 @@ import type { CityOptionsQuery, ListingsQuery } from "../schemas/index.js";
 import type {
   ListingItem,
   ListingsGateway,
+  MemberListingsRequest,
+  MemberListingsResult,
 } from "./listings-gateway.js";
 
 export type ListingsResponse = {
@@ -48,5 +50,10 @@ export class ListingsService {
 
   listCities(query: CityOptionsQuery): Promise<string[]> {
     return this.gateway.listCities(query);
+  }
+
+  searchMemberListings(input: MemberListingsRequest): Promise<MemberListingsResult> {
+    const query: MemberListingsRequest = { memberId: input.memberId, page: input.page };
+    return this.gateway.searchMemberListings(query);
   }
 }

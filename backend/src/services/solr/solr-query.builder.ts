@@ -1,4 +1,5 @@
 import type { CityOptionsQuery, ListingsQuery, NormalizedListingFilters } from "../../schemas/index.js";
+import { AppError, ErrorCode } from "../../errors/app-error.js";
 
 type CommonQuery = Pick<ListingsQuery, "countryCore" | "category">;
 
@@ -11,6 +12,14 @@ const LISTING_FIELDS = [
   "city_name_en_s",
   "image_uri_s",
   "image_count_i",
+].join(",");
+const MEMBER_LISTING_FIELDS = [
+  "post_id",
+  "title_t",
+  "price_d",
+  "price_currency_code_s",
+  "city_name_en_s",
+  "record_posted_dt",
 ].join(",");
 
 function escapeSolrValue(value: string): string {
@@ -106,6 +115,25 @@ export class SolrQueryBuilder {
     url.searchParams.set("facet.mincount", "1");
     url.searchParams.set("facet.sort", "index");
     url.searchParams.set("rows", "0");
+    url.searchParams.set("wt", "json");
+    return url;
+  }
+
+  buildMemberListingsUrl(input: { memberId: string; page: number }): URL {
+    if (!/^[1-9]\d*$/.test(input.memberId)) {
+      throw new AppError({
+        status: 400,
+        code: ErrorCode.INVALID_INPUT,
+        publicMessage: "The authenticated member ID is invalid.",
+      });
+    }
+    const url = this.createSelectUrl("country12");
+    url.searchParams.set("q", "*:*");
+    url.searchParams.set("fq", `member_id:${input.memberId}`);
+    url.searchParams.set("sort", "record_posted_dt desc");
+    url.searchParams.set("start", String((input.page - 1) * 20));
+    url.searchParams.set("rows", "20");
+    url.searchParams.set("fl", MEMBER_LISTING_FIELDS);
     url.searchParams.set("wt", "json");
     return url;
   }

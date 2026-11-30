@@ -7,7 +7,7 @@ const INVALID_TOKEN_BODY = { error: "invalid_token" } as const;
 const EXPECTED_CLAIMS = ["aud", "exp", "iat", "iss", "roles", "sub"];
 
 function rejectInvalidToken(response: Response): void {
-  response.set("WWW-Authenticate", "Bearer");
+  response.set("WWW-Authenticate", "Bearer"); // standard http response header indicating that the server expects a Bearer token for authentication
   response.status(401).json(INVALID_TOKEN_BODY);
 }
 
@@ -32,9 +32,9 @@ function isExpectedPayload(
 export function requireAuth(jwtConfig: AppConfig["jwt"]): RequestHandler {
   return (request, response, next) => {
     const authorization = request.get("Authorization");
-    const match = authorization?.match(/^Bearer\s+(\S+)$/i);
+    const match = authorization?.match(/^Bearer\s+(\S+)$/i); // the regex describes a Bearer token with one or more non-whitespace characters after the "Bearer" prefix
     
-    const token = match?.[1];
+    const token = match?.[1]; // index 1 of the match array contains the captured token value, if the regex matched successfully
     if (token === undefined) {
       rejectInvalidToken(response);
       return;

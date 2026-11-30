@@ -37,6 +37,18 @@ const listingsInputSchema = listingFiltersInputSchema
     }
   });
 
+export const memberListingsQuerySchema = z.object({
+  page: z.string().default("1").pipe(positiveInteger()),
+}).superRefine((query, context) => {
+  if (!Number.isSafeInteger((query.page - 1) * 20)) {
+    context.addIssue({
+      code: "custom",
+      path: ["page"],
+      message: "Choose a smaller page number.",
+    });
+  }
+});
+
 export const listingsQuerySchema = listingsInputSchema.transform((query) => ({
   ...normalizeListingFilters(query),
   page: query.page,
@@ -45,3 +57,4 @@ export const listingsQuerySchema = listingsInputSchema.transform((query) => ({
 
 export type CityOptionsQuery = z.output<typeof cityOptionsQuerySchema>;
 export type ListingsQuery = z.output<typeof listingsQuerySchema>;
+export type MemberListingsQuery = z.output<typeof memberListingsQuerySchema>;

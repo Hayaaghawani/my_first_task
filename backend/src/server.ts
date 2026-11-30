@@ -39,7 +39,7 @@ async function startServer(): Promise<void> {
     const app = createApp({
       config,
       authController: new AuthController(new AuthService(database, cache, config.jwt, config.osPasswordSalt)),
-      meController: new MeController(new MemberProfileService(database)),
+      meController: new MeController(new MemberProfileService(database), listingsService),
       listingController: new ListingController(listingService),
       listingsController: new ListingsController(listingsService),
       exportsController: new ExportsController(exportService),

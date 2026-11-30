@@ -4,6 +4,9 @@ import type {
   ListingItem,
   ListingSearchResult,
   ListingsGateway,
+  MemberListing,
+  MemberListingsRequest,
+  MemberListingsResult,
 } from "../listings-gateway.js";
 import { SolrQueryBuilder } from "./solr-query.builder.js";
 
@@ -22,6 +25,7 @@ type SolrListingDocument = {
   price_currency_code_s?: SolrFieldValue;
   city_name_s?: SolrFieldValue;
   city_name_en_s?: SolrFieldValue;
+  record_posted_dt?: SolrFieldValue;
   image_uri_s?: SolrFieldValue;
   image_count_i?: SolrFieldValue;
 };
@@ -78,6 +82,31 @@ function mapListingDocument(
     city: stringValue(cityValue),
     image: imagePath ? `${IMAGE_PREVIEW_BASE_URL}/${imagePath}.webp` : "",
     image_count: imageCount ?? 0,
+  };
+}
+
+function nullableStringValue(value: SolrFieldValue | undefined): string | null {
+  const first = firstValue(value);
+  return first === null ? null : String(first);
+}
+
+function mapMemberListingDocument(value: unknown): MemberListing {
+  const document = asListingDocument(value);
+  const postId = firstValue(document.post_id);
+  if (postId === null) {
+    throw new AppError({
+      status: 502,
+      code: ErrorCode.SOLR_ERROR,
+      publicMessage: "The search service returned an invalid listing.",
+    });
+  }
+  return {
+    post_id: postId,
+    title_t: nullableStringValue(document.title_t),
+    price_d: firstValue(document.price_d),
+    price_currency_code_s: nullableStringValue(document.price_currency_code_s),
+    city_name_en_s: nullableStringValue(document.city_name_en_s),
+    record_posted_dt: nullableStringValue(document.record_posted_dt),
   };
 }
 
@@ -145,6 +174,24 @@ export class SolrService implements ListingsGateway {
       total: response.numFound as number,
       items: response.docs.map((document) =>
         mapListingDocument(asListingDocument(document), query.lang)),
+    };
+  }
+
+  async searchMemberListings(input: MemberListingsRequest): Promise<MemberListingsResult> {
+    const url = this.queryBuilder.buildMemberListingsUrl(input);
+    const body = await this.requestJson(url);
+    const response = body.response;
+    if (
+      !isRecord(response)
+      || !Number.isSafeInteger(response.numFound)
+      || !Array.isArray(response.docs)
+    ) {
+      throw this.invalidSolrResponse("The search service returned an invalid member listing response.");
+    }
+    return {
+      page: input.page,
+      total: response.numFound as number,
+      listings: response.docs.map(mapMemberListingDocument),
     };
   }
 
