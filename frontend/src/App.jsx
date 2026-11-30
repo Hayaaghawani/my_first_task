@@ -37,7 +37,7 @@ export default function App() {
         </p>
       </header>
 
-      <nav className="page-nav" aria-label="Listing pages">
+      <nav className="page-nav" aria-label="Main navigation">
         <a
           href="/search-listing"
           aria-current={isListingsPage ? undefined : 'page'}
@@ -50,6 +50,7 @@ export default function App() {
         >
           Browse listings
         </a>
+        <a href="/my-listings.html">My listings</a>
       </nav>
 
       {isListingsPage ? <ListingsSearch /> : <SearchListingPage />}

@@ -55,7 +55,8 @@ async function startServer(): Promise<void> {
   }
 }
 
-void startServer().catch(() => {
-  console.error("Server failed to start. Check the service configuration and dependencies.");
+void startServer().catch((error: unknown) => {
+  const detail = error instanceof Error ? error.message : "Unknown startup error";
+  console.error(`Server failed to start: ${detail}`);
   process.exitCode = 1;
 });
